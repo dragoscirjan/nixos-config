@@ -136,6 +136,11 @@
         "${darwinSystem}".install-synergy = installSynergy darwinPkgs;
       };
 
+      checks."${darwinSystem}".darwin-terminals = import ./tests/darwin-terminals.nix {
+        pkgs = darwinPkgs;
+        inherit (self) darwinConfigurations;
+      };
+
       lib.synergyVersion = synergyVersion;
     };
 }

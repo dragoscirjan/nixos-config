@@ -262,6 +262,33 @@ This section provides a detailed list of packages installed with each profile, c
 | `alacritty`       |      ✅       |        ✅        |
 | `wezterm`         |      ❌       |        ✅        |
 
+On macOS (`mac-m1` and `mac-m5`), Home Manager installs both terminals through
+Nix using `modules/darwin/terminals.nix`, without Homebrew:
+
+- Ghostty uses `pkgs.ghostty-bin`, which packages the official macOS binary.
+- WezTerm uses a Darwin-only override of `pkgs.wezterm` that repairs the app
+  bundle layout and signs it. The unpatched package is excluded on Darwin
+  to avoid duplicate bundles.
+
+Linux continues to use the shared Nix terminal templates unchanged.
+`mac-app-util` exposes the macOS apps through `~/Applications/Home Manager Apps`
+and launchers in `~/Applications/Home Manager Trampolines`. After switching,
+open the Nix launchers and replace any stale Dock shortcuts using
+**Options → Keep in Dock**.
+
+Build and check the Nix bundles without activating the configuration:
+
+```sh
+nix build .#checks.aarch64-darwin.darwin-terminals --no-link
+```
+
+**Migrating from Homebrew:** run that check first. Before switching, back up
+your terminal settings and use Apple Terminal to uninstall
+the old casks with `brew uninstall --cask ghostty wezterm` (without `--zap`).
+The existing Homebrew activation policy uses `cleanup = "zap"`; leaving the
+old casks installed until activation can remove their associated settings.
+Do not delete files from `/nix/store` or the managed Home Manager app links.
+
 ### Utilities
 
 | Package           | Basic Profile | Extended Profile |

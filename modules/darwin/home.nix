@@ -22,6 +22,8 @@ let
   shells = import ../templates/app/shells.nix { inherit pkgs lib; isHomeManager = true; };
 in
 {
+  imports = [ ./terminals.nix ];
+
   # home.username / home.homeDirectory are intentionally NOT set here.
   # home-manager's nix-darwin integration derives them directly from
   # users.users.dragosc.{name,home} (see modules/darwin/common.nix) at
@@ -62,7 +64,8 @@ in
     ++ (availableHere (import ../templates/app/browsers-basic.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ (import ../templates/app/browsers.nix { inherit pkgs; isHomeManager = true; }).home.packages
     ++ (availableHere (import ../templates/app/terminals-basic.nix { inherit pkgs; isHomeManager = true; }).home.packages)
-    ++ (import ../templates/app/terminals.nix { inherit pkgs; isHomeManager = true; }).home.packages
+    # terminals.nix supplies the repaired Nix WezTerm bundle on macOS.
+    ++ (dropByName [ "wezterm" ] (import ../templates/app/terminals.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ ideBasic.home.packages
     ++ (dropByName [ "codeium" ] (availableHere (import ../templates/app/ide.nix { inherit pkgs; isHomeManager = true; }).home.packages))
     ++ (availableHere (import ../templates/app/design.nix { inherit pkgs; isHomeManager = true; }).home.packages)
