@@ -1,57 +1,24 @@
-# Cleanup workspaces
+# cleanup-workspaces
 
-`cleanup-workspaces` is the destructive companion to [`isolated-workspace`](../isolated-workspace/SKILL.md). It plans and safely removes clean integrated workspaces and prunes stale registrations after explicit confirmation.
+Audit integrated Git or Jujutsu workspaces, stale registrations, and temporary work areas for cleanup within explicitly approved targets.
 
-## Automation
+## Dependencies
 
-The skill includes Bun-executed TypeScript automation:
+Requires `isolated-workspace` for workspace safeguards and shared helper code.
 
-- [`scripts/cleanup.ts`](scripts/cleanup.ts) audits, plans, rechecks, and applies cleanup.
-- [`scripts/cleanup.test.ts`](scripts/cleanup.test.ts) exercises successful and protected Git and Jujutsu states.
-- Shared repository and path helpers come from [`isolated-workspace/scripts/lib.ts`](../isolated-workspace/scripts/lib.ts).
+## Usage
 
-`isolated-workspace` is a required sibling dependency. Consumers must resolve it by its advertised skill name and path; the cleanup skill never installs it automatically.
+Example request to an agent with the skill installed:
 
-The caller must select the VCS explicitly:
-
-```sh
-bun scripts/cleanup.ts --vcs git --base main
-bun scripts/cleanup.ts --vcs jj --base 'trunk()'
+```text
+Use cleanup-workspaces to audit integrated workspaces and propose an exact cleanup plan. Do not remove anything.
 ```
 
-The script never infers Git versus Jujutsu. It detects the primary local repository and derives the sibling `<repository>--workspaces` directory.
+## Install
 
-The default mode emits a plan with a `planId`. Removal requires a later run with both mutation gates and that exact plan ID:
-
-```sh
-bun scripts/cleanup.ts --vcs git --base main \
-  --apply --confirm --plan-id PLAN_ID
-```
-
-## Safety model
-
-Git candidates require a clean status, matching registration and branch tip, no active operation, and exact local ancestry to the selected base. Removal uses `git worktree remove` and `git branch -d` without force.
-
-Git stale pruning runs only when every prunable registration is in scope. This prevents repository-wide `git worktree prune --expire now` from silently affecting another workspace root.
-
-Jujutsu 0.38 or newer is required. Candidates require an exact integrated working-copy commit or an empty child whose parents are integrated. Cleanup uses `jj workspace forget` and `jj bookmark forget`, then removes only the revalidated workspace directory. An unresolved workspace root is skipped rather than inferred stale. Cleanup never abandons commits or propagates bookmark deletion.
-
-Primary, active, dirty, locked, conflicted, unmerged, out-of-scope, and ambiguous workspaces remain protected. Apply mode repeats the audit and rechecks each candidate immediately before removal.
-
-## Tests
-
-Run the cleanup tests from the repository root:
+Run from the target project with Node.js 22.20 or newer, Git, and npm available. Replace the value of `ref` with a published tag or commit that contains this skill. Install the dependencies listed above separately before using this skill.
 
 ```sh
-bun test ./.agents/skills/cleanup-workspaces/scripts/cleanup.test.ts
+ref="<published-tag-or-commit>"
+npx -y skills@1.7.4 add "https://github.com/dragoscirjan/ai/tree/$ref/.agents/skills/utility/cleanup-workspaces" --skill cleanup-workspaces
 ```
-
-Run the complete workspace automation suite:
-
-```sh
-bun test \
-  ./.agents/skills/isolated-workspace/scripts/create.test.ts \
-  ./.agents/skills/cleanup-workspaces/scripts/cleanup.test.ts
-```
-
-See [`SKILL.md`](SKILL.md) for the complete agent workflow, safety stops, and exit codes.

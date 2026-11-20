@@ -1,80 +1,201 @@
 {
   "version": 1,
   "skills": {
+    "archify": {
+      "source": "tt-a1i/archify",
+      "ref": "a0199aab7bc1e87821c286f9b297afb8f98894ec",
+      "sourceType": "github",
+      "skillPath": "archify/SKILL.md",
+      "computedHash": "d247fea14fa441325e381beff37bcb0ea391a1251c7bed1098e4ce7923530361"
+    },
     "asd-ste100-technical": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "5150a0a2a3695d7554e24c0c57d09f6d8ebe9c598c4e4771fb3f6f39d2a5d03e"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/documentation/asd-ste100-technical/SKILL.md",
+      "computedHash": "3d49c583f17da93f775e8e540339765434f9e238c2324b6eab975a3c06262f93"
+    },
+    "background-agents": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/background-agents/SKILL.md",
+      "computedHash": "fa28d97dcac1f65608d16ebdca9c6c9c4f58d522a3a189fc8fb04ac832e6826e"
     },
     "caveman": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
+      "source": "dragoscirjan/ai",
+      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/documentation/caveman/SKILL.md",
       "computedHash": "474dbba1cdcb84b0427557ac03cc6bc42d89f09f8f773e50a5df5fee6bae50fb"
     },
     "cleanup-workspaces": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "0b94f98a1b36728f315ed535640179693741be6a31f25a97c70934e0e84f04cc"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/cleanup-workspaces/SKILL.md",
+      "computedHash": "7d4b0f7ec7dcc73bcf3a1c5ef00fa9330effc52144b568dee4f82f85c734884d"
     },
     "code-review": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "6ad28bac758922b7b3c4e5a6b930a8d9e7365de2c64dbba6a9e34ae7b8df3b01"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/code-review/SKILL.md",
+      "computedHash": "62412a8ed86e5d2fca968650397db73c4803d82aed3c0447e680a9656078a408"
     },
     "coding": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "cadededc6d86776d7e5625fa0d87ba21c1ccd0b360a064660d9fc0ccb22038a3"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/coding/SKILL.md",
+      "computedHash": "0bbba5f9d780753f43ae921acb775d2e898394a73edd51b399ec9aa016a2499d"
     },
-    "coding-bash": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "777afb1d772b67192e69f605af4844f5b7261c65eac121a16ac53ee04480c0e5"
+    "coding-with-rules": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/coding-with-rules/SKILL.md",
+      "computedHash": "28661cca4e7cf863c00d94d11bb231d958f2bc7439941970f6a28c0fdb4aa43a"
     },
-    "coding-py": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "86ba5359527f01f9dda401a24ca148cacbc184514b72ea987f9aaffacb9b4d54"
+    "debloat": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/debloat/SKILL.md",
+      "computedHash": "182594dc849c39fb1ccd101e3e9e47cf86ae9c91c8684106dd0295ad82d68d52"
     },
-    "coding-sh": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "9f09be83e0addfd28acca713143c4b007953071d54a37a25fbfb4de3ced48f91"
+    "document-project": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/documentation/document-project/SKILL.md",
+      "computedHash": "51a7f870c2ecb2a350cef0ba6607419066061899b90d69f3dcc6c13d9479a06e"
+    },
+    "excalidraw": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/documentation/excalidraw/SKILL.md",
+      "computedHash": "08212cfc4bcf4bd37f04ec8afd88fa860d09c43c350b80919cbc5e0ed545ec07"
     },
     "grill-me": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "3dbb212af4dc05c2de8929e1959c976edccb3045de509c22f9ac741c321c00a6"
+      "source": "mattpocock/skills",
+      "ref": "fcf0071560d32913c9d4f820e0d7ca467c881619",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "computedHash": "9cdbb4b8f7a3aeaef82e6230c9e823500d4a8a1214c726cf342cf9829d34fc7d"
     },
     "grilling": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "10d5bcce93e8a40c691a98934f608f172ade8e1c8248c979dfbbf363f2140a78"
+      "source": "mattpocock/skills",
+      "ref": "95249b0b49782349740fd9b8c6ce32b4e59e497a",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "computedHash": "ef1641a2047b71b60f1942cd35efb47d3afc9d584dff5a0b01f8c7db923aaa08"
+    },
+    "initiative": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/initiative/SKILL.md",
+      "computedHash": "7d3e44439b6798c48453ed666b9de2eee40f98c908f4c60706fc68f0c3d051c4"
     },
     "instruction-maintenance": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "1003cc0192c767852e5f180c4da1199ae83f0bd0f185bfb3d9b7af69816946e9"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/unpolished/instruction-maintenance/SKILL.md",
+      "computedHash": "5b9ecd8f2bdd2a10891395aef05b14321fbf3ae668a37dd5be7532eaebc09068"
     },
     "isolated-workspace": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "2bca3dce85c4eba702573ff651907102d8b3bc41c2cb0281d12c93ba7adba2a7"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/isolated-workspace/SKILL.md",
+      "computedHash": "40d54101cb65c85caaf87b75572f5992c95487c811c2601222bf53d7e84b5868"
     },
-    "sync-agent-assets": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "61ae1664e187736f848148c319807f9b336fbb4c93697572e496d7103d2c453c"
+    "plan-tasks": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/plan-tasks/SKILL.md",
+      "computedHash": "4a17dfecc71a09bcc1cb314325b40c7694f9d88e1a061c53579a2a86ed47afd7"
+    },
+    "research": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/research/SKILL.md",
+      "computedHash": "6bbf352a6e17f83b0de2feed25640d3eef4480a9c6b042ea97d46ddcc9fa1a9e"
+    },
+    "retro": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/retro/SKILL.md",
+      "computedHash": "8b22b31a0a27064b6e7ff02a928a63d86f7664ed867fddde972611f293975e0e"
+    },
+    "scaffold": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/scaffold/SKILL.md",
+      "computedHash": "bfc721e32c57e4639596d29a6b845dff151a999e8789a622de47e72315681bf9"
+    },
+    "specify": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/specify/SKILL.md",
+      "computedHash": "a1d5cdc8048797c550b6b54ecc70d5ccb972beff672fa3079b396a25445895bb"
+    },
+    "subagent-orchestration": {
+      "source": "dragoscirjan/ai",
+      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/unpolished/subagent-orchestration/SKILL.md",
+      "computedHash": "d8aa47674ff5ddc9d44fd35b78f8a2ea22910d0fd27109a1ea8f0d5994092f88"
+    },
+    "sync-my-agents": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/agentic-work/sync-my-agents/SKILL.md",
+      "computedHash": "ff523de656489fb8fa531e1a99b314b20d9e53c06ac511f1c03de54c6fdb9cf5"
+    },
+    "systematic-debugging": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/systematic-debugging/SKILL.md",
+      "computedHash": "5b3ceb987d719ed84788ce085e91ea0b9f06833594eabbd34572fabf619a5616"
+    },
+    "tdd": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/tdd/SKILL.md",
+      "computedHash": "ef737697d9f9297e18d413389953ecedcdcc5fee1694240279c9d6beb6b1242e"
     },
     "unslop": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "d003127ca47fb71416c3bb06ad01abd81c68fe47d96a708a0dac5f3d41b29bb4"
+      "source": "cursor/plugins",
+      "ref": "bc697d0a5a163cec979e362b601e36f5616083fd",
+      "sourceType": "github",
+      "skillPath": "pstack/skills/unslop/SKILL.md",
+      "computedHash": "eca0ad9fa3a3867c83f3aaf3a058e247a569c8976a68ca423a569b93eb86de5d"
     },
     "wait-what": {
-      "source": "../../../../../tmp/sync-agent-assets-ZQwKbz/source",
-      "sourceType": "local",
-      "computedHash": "a32b8ec8e65cacd0f81aa3602fa2136880a3e3c7e7c7b54f6c6584fa1d59936e"
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/productivity/wait-what/SKILL.md",
+      "computedHash": "3ffcd0ec03e8cc427b38effb2cda99ded6f63f9415573166d4f4b53f4ca61622"
+    },
+    "writing-for-agents": {
+      "source": "mattpocock/skills",
+      "ref": "5863806dd4e15c63174bee4e7515a4256792ecfa",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/writing-for-agents/SKILL.md",
+      "computedHash": "95da47fc97af998e85b7d7e6d57b3ac76727c1e290cfe9ea09005aacb826959f"
     }
   }
 }

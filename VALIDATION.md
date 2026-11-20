@@ -1,75 +1,81 @@
-# Validation
+# Validating nixos-config
 
-Read this document before validating, committing, pushing, or publishing a repository change. Run only the checks that match the changed files and behavior, and report checks that could not run.
+Read before validating, committing, pushing, or publishing. Run checks matching changed files and behavior; report anything unrun.
 
-## Every change
+## Required checks
+
+For every change:
 
 - Run `git diff --check`.
-- Review `git status` and the complete diff.
-- Confirm that only files required by the task changed.
-- Check that documentation and command examples describe behavior that exists.
-- Do not claim that an unexecuted check passed.
+- Review status and the complete diff, including additions/deletions. Confirm only approved task files changed; preserve pre-existing work.
+- Verify documentation and command examples against implemented behavior.
 
-## Nix changes
+Run commands from the repository root.
 
-For changes to Nix flakes, modules, hosts, or templates:
+### Nix
 
-```bash
-nix flake check --no-build
-```
-
-Report evaluation failures and any checks skipped because the current platform cannot evaluate a host.
-
-## Shell changes
-
-Run Bash syntax validation for each changed shell script:
+For flake, module, host, or template changes:
 
 ```bash
-bash -n path/to/script.sh
+nix flake check --no-build --no-write-lock-file
 ```
 
-Use the script's declared interpreter when it is not Bash.
+Map changed shared modules to consuming hosts. Also evaluate each affected output's derivation where the current platform supports it; flake checks alone do not cover every custom Home Manager or Darwin output.
 
-## Python changes
+Replace the angle-bracket command parameters with existing keys from `flake.nix`:
 
-For changes under `libvirt/` or its Python tests, run:
+```bash
+# NixOS
+nix eval --no-write-lock-file --raw '.#nixosConfigurations.<host>.config.system.build.toplevel.drvPath'
+
+# Standalone Home Manager
+nix eval --no-write-lock-file --raw '.#homeConfigurations."<user>@<host>".activationPackage.drvPath'
+
+# nix-darwin
+nix eval --no-write-lock-file --raw '.#darwinConfigurations.<host>.config.system.build.toplevel.drvPath'
+```
+
+Report failures, unsupported platforms, unavailable inputs, and unchecked hosts. Lock updates or tool installation need separate approval; build derivations only within approved validation scope.
+
+### Shell
+
+Run `bash -n path/to/script.sh` for each changed Bash script; otherwise use its declared interpreter. Report whether an available applicable linter ran. Installing or configuring one needs approval.
+
+### Python
+
+For changes under `libvirt/` or its Python tests:
 
 ```bash
 python -m unittest discover -s libvirt/tests
 ```
 
-## Agent instruction and skill changes
+Tests authorize neither VM launches nor physical-disk access.
 
-When agent assets change:
+## Instruction changes
 
-- Verify every selected skill directory contains its complete supporting files.
-- Verify each skill directory name matches the `name` in its `SKILL.md` frontmatter.
-- Verify all selected skill dependencies are installed.
-- Verify Pi and OpenCode discover each selected project skill under `.agents/skills/`.
-- Verify Claude Code sees each selected skill through the exact relative symlink `.claude/skills/<name> -> ../../.agents/skills/<name>`.
-- Verify `CLAUDE.md` imports `AGENTS.md` before any Claude-specific instructions.
-- Verify `skills-lock.json` reflects Skills CLI installation.
-- Verify `.agents/ai-assets.lock.json` contains no credentials, secrets, temporary paths, personal paths, or absolute paths.
-- Run the synchronization helper's status command and require a clean managed state.
+When agent instructions or skills change:
 
-## Applying configurations
+- Check routes, relative links, scopes, prerequisites, and owner authority; every required target must exist.
+- Verify selected packages have complete supporting files and required licenses; directory names match `SKILL.md` frontmatter names.
+- Compare upstream package content with the reviewed revision; account separately for license notices, retained supporting files, and approved pinned-link rewrites.
+- Verify the Pi/OpenCode layout under `.agents/skills/` and observe CLI inventory with:
 
-The following scripts apply host configurations and are not validation commands:
+  ```bash
+  npx --yes skills@1.7.4 list --agent pi opencode --json
+  ```
 
-- `./rebuild-nixos.sh`
-- `./rebuild-darwin.sh`
-- `./rebuild-linux.sh`
+- Distinguish static layout and CLI inventory from discovery in a fresh harness session; report needed reloads or unrun harness checks.
+- Verify `skills-lock.json` reflects CLI installation, pins upstream references, and contains no credentials or local absolute paths. Project-owned `nix-config` intentionally has no upstream entry.
+- Confirm no Claude-specific files/projections were introduced. Do not recreate the retired synchronization manager or `.agents/ai-assets.lock.json`.
 
-Run an applying command only when the owner explicitly requests it.
+## Limitations and application
 
-## Publication report
+`npm test` has no real suite; no documentation build is configured. Unexecuted checks have not passed.
 
-Before any authorized commit, push, pull request, merge, or release, summarize:
+`./rebuild-nixos.sh`, `./rebuild-darwin.sh`, and `./rebuild-linux.sh` apply configurations; they are not validation commands. Setup, activation, cleanup, disk operations, and VM launches are not validation substitutes. Applying or destructive commands require an explicit owner request for the exact target and action.
 
-- changed files
-- checks that passed
-- checks that failed
-- checks that did not run and why
-- remaining risks or follow-up work
+## Completion
 
-Validation does not authorize publication, merge, release, or system application.
+Before any authorized commit, push, pull request, merge, or release, report changed files, passed/failed/unrun checks with reasons, and remaining risks or follow-up work. Obtain an explicit owner decision for blocked required work.
+
+Validation grants no publication, merge, release, or system-application authority.

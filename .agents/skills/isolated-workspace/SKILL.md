@@ -1,38 +1,48 @@
 ---
 name: isolated-workspace
-description: Plan, create, or reuse one isolated Git worktree or Jujutsu workspace before repository mutation. Use before architecture, code, documentation, configuration, or policy changes. Requires an explicit VCS and branch or bookmark name while detecting repository and workspace paths automatically.
-compatibility: Requires Bun and either Git with worktree support or Jujutsu 0.38 or newer with workspace support.
+description: "Create a dedicated task branch or bookmark before repository edits. Choose the current checkout or an isolated Git worktree or Jujutsu workspace; ask the user when the location is unclear."
+compatibility: Requires Git or Jujutsu 0.38 or newer. The isolated path also requires Bun.
 metadata:
   author: dragoscirjan
-  version: "2.0"
+  version: "3.0"
   opencode/slash: "true"
 ---
 
-# Isolated workspace
+# Task branch and working location
 
-Establish a dedicated workspace before the first repository mutation. Do not edit, generate, move, or delete repository files until this gate passes.
+Every new modifying task needs a dedicated task branch, or a dedicated change and bookmark for Jujutsu. A separate workspace is optional. Read-only investigation needs neither. Continue an existing task ref only when resuming the same task.
 
-Use the bundled TypeScript automation. Do not recreate its path derivation or VCS procedures manually.
+Keep one canonical integration and pull-request directory. Use one writer per working directory. Preserve unrelated changes and existing refs. Setup grants no cleanup, commit, publication, merge, or release authority.
 
-## Read project configuration
+## 1. Resolve the task ref
 
-Read the nearest applicable `AGENTS.md`. Obtain:
+Inspect applicable project instructions, repository status, and existing working directories. Select Git or Jujutsu explicitly, including in colocated repositories. Obtain the base revision and full task branch or bookmark name with any configured prefix. Ask for unresolved inputs rather than inferring ownership from a name.
 
-- the VCS selected by the project or owner
-- the base revision, when the project configures one
-- the full branch or bookmark name for the tracked change
+For a new task, require a new ref. For continuation, verify that the existing ref, directory, and every existing change belong to this task. An unrelated feature branch is not a task branch for the new work. Leave conflicting refs and uncertain changes untouched.
 
-The script must receive `--vcs git` or `--vcs jj`. It never infers the VCS, including in a colocated repository. Do not mix Git and Jujutsu commands.
+Continue when the VCS, base, full task ref, and new-task or continuation status are established.
 
-Pass the full branch or bookmark name through `--branch`. Apply the configured prefix before invoking the script. For example, use `--branch change/issue-42`, not only `issue-42`.
+## 2. Choose the working location
 
-Pass a configured base through `--base`. When it is omitted, the script uses the Git remote default branch, then the current Git branch, or `trunk()` for Jujutsu.
+Honor an explicit user choice and applicable project constraints. Otherwise choose from task requirements and repository state:
 
-Bun runs the helper but is not added to the target repository. If Bun or the selected VCS is unavailable, stop. Do not install or reconfigure tools without owner approval.
+- Prefer the current checkout for a single writer with a suitable clean starting point and no need to keep another checkout available.
+- Prefer a separate workspace for simultaneous writers, a different base, or unrelated work that must remain available in the current directory.
+- Check task-local files, environment setup, and changes that a fresh workspace would not contain. A worktree is not a copy of uncommitted work.
 
-## Plan the workspace
+Ask the user when the preference, ownership, or practical trade-off is unclear. Explain the recommendation and offer the current checkout or a separate workspace. Keep the answer task-scoped unless the user explicitly extends it. Location selection does not replace concrete operation approval required below or by the project.
 
-Resolve this skill's directory, then run:
+Continue when the chosen directory can satisfy task-ref creation and preserve existing work. For approved temporary orchestration lanes, read [lane creation](references/orchestration-lanes.md); simultaneous writers need separate working directories.
+
+## 3. Establish the selected location
+
+For the current checkout, follow [current-checkout setup](references/current-checkout.md). This path does not use the isolation helper or require Bun.
+
+For a separate workspace, use the bundled automation below. Keep workspaces unnested. Stop if Bun or the explicitly selected VCS is missing; tool installation needs owner approval. A failed isolated setup is not permission to switch to in-place work.
+
+### Plan an isolated workspace
+
+Resolve `<skill-directory>` to this skill's directory, then run:
 
 ```sh
 bun <skill-directory>/scripts/create.ts \
@@ -41,95 +51,26 @@ bun <skill-directory>/scripts/create.ts \
   --base main
 ```
 
-Use `--vcs jj` for Jujutsu. The default is a JSON plan. `--dry-run` is an optional explicit alias for plan mode.
+Select `--vcs jj` for Jujutsu. Pass the full task ref through `--branch` and the configured base through `--base`. Without a configured base, the helper uses the Git remote default branch, then the current Git branch, or `trunk()` for Jujutsu. Default output is a JSON plan; `--dry-run` selects the same mode.
 
-The script detects the repository that contains the current directory. It identifies the primary Git worktree or the Jujutsu `default` workspace, then derives:
+The helper detects the primary local repository and derives its sibling `<repository>--workspaces` directory without hosted identity. Review the VCS, primary repository, base expression and resolved commit, full ref, workspace name and absolute path, create/attach/repair/reuse action, exact commands, and `planId`.
 
-```text
-workspace root = <primary repository parent>/<primary repository name>--workspaces
-workspace path = <workspace root>/<final branch component>
-workspace name = <final branch component>
-```
+For a new task, verify that the planned action creates its new task ref. Attach, repair, and reuse apply only to a verified continuation. Stop on unsafe names, path escapes, symlinked roots, unregistered destinations, conflicting names, branches attached elsewhere, or uncertain ownership.
 
-For `change/issue-42` in `/work/project`, the derived path is `/work/project--workspaces/issue-42`.
+Continue only with verified exact same-task reuse or the human's approval of the complete plan.
 
-The script rejects unsafe names, path escapes, symlinked workspace roots, unregistered destination collisions, conflicting workspace names, and branches attached elsewhere. It does not use hosted-repository identity or a remote URL to derive local paths.
+### Apply and verify isolation
 
-Review the plan. Confirm that it reports the intended:
+For creation, attachment, or repair, repeat the approved command and append `--apply --confirm --plan-id PLAN_ID`. Use the actual approved ID. The helper rebuilds the plan and stops when its ID, action, path, or resolved base changes.
 
-- VCS
-- primary repository
-- base revision and resolved commit
-- full branch or bookmark
-- workspace name and absolute path
-- create, attach, repair, or reuse action
-- exact VCS commands
-- the `planId` that binds apply mode to this exact plan
+Git creates a branch from the base or attaches an existing same-task branch only when unattached elsewhere. Jujutsu adds a named workspace, describes its change with the full bookmark name, and creates that bookmark at `@`. Repair a missing bookmark only when the exact registered workspace's description equals the requested full name; preserve existing bookmarks.
 
-## Protect existing work
+Require successful apply output or exact reusable state. Verify the task ref and status in the selected directory before task edits.
 
-- Never mutate the primary checkout.
-- Never stash, reset, clean, move, or delete pre-existing changes.
-- Keep one active writer per workspace.
-- Do not create a nested workspace.
-- Treat a branch, bookmark, workspace-name, or path collision as a stop.
-- Reuse only an exact registered path and branch or bookmark match.
-- Before continuing in a reused workspace, inspect its status and confirm that existing changes belong to the current task. The script cannot determine task ownership.
+## Handoff
 
-## Apply the approved plan
+Report the VCS, task branch or bookmark, resolved base, absolute working directory, and status. State whether a separate workspace was created, reused, or not used. Task-ref setup is complete only when both the ref and working directory are verified.
 
-After the human approves the exact plan, rerun the same command with both mutation gates:
+Run subsequent task commands from that directory. Pass its absolute working directory when a tool does not preserve `cd`. Keep bounded diagnostics and redact credential-bearing values.
 
-```sh
-bun <skill-directory>/scripts/create.ts \
-  --vcs git \
-  --branch change/issue-42 \
-  --base main \
-  --apply \
-  --confirm \
-  --plan-id PLAN_ID
-```
-
-Replace `PLAN_ID` with the value emitted by the approved plan-mode run. Apply mode requires `--apply`, `--confirm`, and the matching `--plan-id`. It rebuilds the plan before mutation and stops if the approved plan ID, action, path, or resolved base changed.
-
-For Git, it either:
-
-- creates the branch from the base and adds its worktree, or
-- attaches an existing branch only when it is not attached elsewhere.
-
-For Jujutsu, it:
-
-1. adds a named workspace from the base
-2. describes its working-copy change with the full bookmark name
-3. creates the full bookmark at `@`
-
-A later run is idempotent when the registration, path, and branch or bookmark still match. It can repair a missing Jujutsu bookmark only when the exact registered workspace's description equals the requested full bookmark name. It never overwrites a bookmark.
-
-## Verify the gate
-
-Require successful apply output or an exact reusable workspace. Then verify and report:
-
-- selected VCS
-- absolute workspace path
-- resolved base
-- branch or bookmark
-- current status
-
-Run every subsequent read, write, command, validation, commit, and publication step from the isolated workspace. When tools do not preserve `cd`, pass the absolute workspace path as their working directory.
-
-## Output and failures
-
-JSON is the default output. Use `--format text` for a concise human-readable report. Diagnostics are bounded and redact common credential-bearing values.
-
-Exit codes are:
-
-- `0`: success
-- `2`: invalid arguments or missing confirmation
-- `3`: state, identity, or path conflict
-- `4`: missing environment prerequisite
-- `5`: VCS command failure
-- `6`: filesystem or unexpected failure
-
-## Cleanup handoff
-
-Do not remove the workspace here. When the owner asks to clean completed workspaces, load and follow the `cleanup-workspaces` skill. Creation does not authorize cleanup, merge, or release.
+Stop after setup. The project or user selects implementation and cleanup separately.

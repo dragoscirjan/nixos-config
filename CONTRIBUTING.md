@@ -1,91 +1,69 @@
-# Contributing & Architecture Guide
+# Contributing to nixos-config
 
-Welcome to the NixOS/Nix configuration repository. This document explains how the repository is structured, how our machines (hosts) are grouped by their feature sets, and the rationale behind the modular template system.
+## Contribution workflow
 
-Read this document before planning or performing an architecture, implementation, documentation, configuration, policy, or publication change.
+1. Clarify ambiguous requirements; keep the task focused.
+2. Follow `AGENTS.md` for branch, workspace, safety, and owner authority.
+3. Identify affected flake outputs and every host consuming changed modules.
+4. Preserve the boundaries below; update documentation for behavior, policy, host-support, or usage changes.
+5. Follow `VALIDATION.md` before validation or publication.
 
-## Contribution Workflow
+## Setup and development
 
-1. Clarify ambiguous requirements and confirm shared understanding.
-2. Keep each change focused on one task.
-3. Follow the isolated-workspace configuration in `AGENTS.md` before changing repository state.
-4. Preserve the host grouping and feature-module architecture described below.
-5. Update documentation when behavior, policy, host support, or usage changes.
-6. Read and follow [`VALIDATION.md`](VALIDATION.md) before validating, committing, pushing, or publishing.
-7. Do not commit, push, open a pull request, merge, release, or apply a system configuration without explicit owner instruction.
+Work from the repository root. Nix checks need Nix with flakes and `nix-command`; shell checks need the declared interpreter; VM tests need Python. No minimum Nix or Python version is declared. `flake.lock` records input revisions; use current `flake.nix` outputs rather than a copied host inventory.
 
-## Hosts Grouped by Features
+Check commands are canonical in `VALIDATION.md`, not evidence of execution. `npm test` is a failing placeholder, not a test suite. No documentation site or build is configured.
 
-Our hosts are categorized by the feature sets they provide. Rather than duplicating configurations, each host acts as a router that imports specific feature groups based on its real-world purpose:
+## Implementation and configuration
 
-### 1. Full Developer Workstations (e.g., `tw-nixos`, `Dragoss-MBP`)
-**Purpose:** Primary daily drivers for software engineering, design, AI research, and general productivity.
-**Features Included:**
-- **Development (`modules/nixos/work/`):** Full UI-based IDEs (JetBrains, VSCode, Cursor), web browsers, and system-wide dev tools.
-- **Office (`modules/templates/app/office.nix`):** Slack, LibreOffice, and daily communication tools.
-- **Creative (`modules/templates/app/design.nix`, `media.nix`):** UI/UX software, image editing, audio routing, and OBS.
-- **Advanced (`modules/templates/app/ai.nix`, `virtualization.nix`):** Local LLMs (Ollama, Open-WebUI), Docker, Podman, and VMs.
-- **Hardware:** Specific desktop/GPU tuning (e.g., `modules/templates/hw/gpu-amd.nix`).
+Keep host-specific choices separate from reusable modules. `flake.nix` owns outputs, inputs, package sets, and configuration arguments.
 
-### 2. Headless Development Environments (e.g., `tw-ubuntu`, `wsl-ubuntu`, `tw-fedora`)
-**Purpose:** Remote servers, WSL instances, or secondary Linux partitions used strictly for terminal-based workflows and compilation.
-**Features Included:**
-- **Headless Dev (`modules/linux/packages.nix`):** CLI editors (Neovim, Helix), task runners, Git tools, compilers (Rust, Go, Python, Node), and custom shells (Zsh, Fish).
-- **Excludes:** Deliberately excludes GUI applications, Office suites, and Media tools to keep the environment lightweight and server-friendly.
+| Location | Ownership |
+|---|---|
+| `hosts/nixos/<host>/` | NixOS host, hardware imports, and feature selection. |
+| `hosts/linux/<host>/home.nix` | Standalone Home Manager host and feature selection. |
+| `hosts/darwin/<host>/configuration.nix` | Darwin identity and shared-configuration selection. |
+| `modules/nixos/`, `modules/linux/home.nix`, `modules/darwin/` | Shared platform configuration; Darwin includes Home Manager and Homebrew. |
+| `modules/common/` | Shared packages and helpers; inspect each interface before reuse. |
+| `modules/templates/app/`, `modules/templates/hw/`, `modules/templates/dev/` | Application, hardware, and development feature groups. |
+| `modules/options.nix`, `modules/nixos/project-options.nix` | Option declarations; preserve types and consumers. |
+| `libvirt/` | Physical-disk VM module, launcher, documentation, and Python tests. |
 
-### 3. Lightweight / Office Endpoints (e.g., `lp-nixos-mariac`, `vm-nixos`)
-**Purpose:** Laptops for standard usage, VMs for testing, or non-heavy-developer machines.
-**Features Included:**
-- **Base System (`modules/templates/app/base.nix`):** Core networking and CLI utilities.
-- **Office & Web:** Often paired with Office templates and basic browsers, skipping the heavy IDEs and virtualization stacks.
+Follow host imports before moving packages, options, or services:
 
----
+- NixOS hosts combine shared NixOS modules with application and hardware templates.
+- Standalone Linux hosts use `modules/linux/home.nix` and application templates; some include GUI and creative tools.
+- Darwin hosts use `modules/darwin/common.nix` with Home Manager. Avoid imports already supplied by the flake or shared Darwin layer.
 
-## The Feature Modules (Templates)
+Extend a matching application group (basic/full variants where available) for browsers, terminals, office, design, media, gaming, AI, or virtualization. Inspect `modules/common/common.nix` and its consumers before adding shared CLI dependencies. Keep platform-only services and settings in their platform module or host.
 
-To support the host groupings above, features are organized into modular building blocks:
+Preserve whether a template returns packages, a module, or branches on `isHomeManager`; use the correct system or Home Manager package option.
 
-### 1. Application Templates (`modules/templates/app/`)
-These are the core semantic groupings you mix and match to define a host's capabilities:
-*   **`base.nix`**: The foundation (core system utilities, basic networking).
-*   **`office.nix`**: Productivity (document viewers, communication apps).
-*   **`design.nix`**: Creative tools (vector graphics, image editing).
-*   **`media.nix`**: Audio, video, and streaming.
-*   **`ai.nix`**: Local LLM and AI utilities.
-*   **`virtualization.nix`**: Containers (Docker) and VMs (libvirt).
+Edit hosts under `hosts/<platform>/<host>/`, importing only needed features. Keep machine device identities and generated hardware settings out of reusable templates. Explain the host and operational risk for changes to boot, disks, hardware configuration, state versions, authentication, or remote access; never change them to silence unrelated evaluation errors.
 
-### 2. Developer Profiles
-Development environments adapt to the OS:
-*   **NixOS (`modules/nixos/work/`)**: Contains full GUI apps (IDEs, browsers) installed via `environment.systemPackages`, plus OS-level patches like `programs.nix-ld.libraries` for binary compatibility.
-*   **Standalone Linux (`modules/linux/home.nix`)**: A headless Home Manager setup focusing purely on shell environments and compilers.
+Before physical-disk VM changes, read `libvirt/README.md`; preserve device-use and mount-safety checks.
 
-### 3. Hardware Templates (`modules/templates/hw/`)
-Groups hardware-specific drivers:
-*   **`tower.nix`**: Desktop-specific power and network settings.
-*   **`gpu-amd.nix`**: AMD graphics drivers, ROCm, and display server settings.
+Git-backed flakes omit untracked files. Before evaluating newly referenced Nix modules or other flake input files, stage only task-owned files with `git add -- path/to/file`.
 
----
+## Documentation
 
-## Making Changes
+Keep instructions and examples consistent with implementation. Read affected pages first; verify commands against current scripts and outputs, not historical specifications or README examples. Keep a new documentation site or broad rewrite separate from a small configuration change unless the owner approves the larger scope.
 
-### 1. Adding a New Tool
-Ask yourself: *Which feature group does this belong to?*
-*   Is it an Office app? Add it to `modules/templates/app/office.nix`.
-*   Is it a headless compiler or CLI tool? Add it to `modules/linux/packages.nix` so all headless dev environments get it.
-*   Is it a GUI IDE? Currently goes in `modules/nixos/work/ide.nix`.
+## Agent assets
 
-### 2. Modifying an Existing Host
-Edit `hosts/<os>/<hostname>/configuration.nix` (or `home.nix`). Add or remove the `imports = [ ... ]` lines corresponding to the feature templates you want that host to have.
+Pi and OpenCode share complete, flat packages under `.agents/skills/<name>/`. Do not create Claude-specific project files or projections.
 
-### 3. Validating and Applying Changes
-Because Nix Flakes track files via Git, **if you create a new file, you must `git add` it before evaluating or building it.**
+- Use project-scoped Skills CLI installations and `skills-lock.json`; never edit its lock by hand.
+- Pin reviewed source revisions in installation URLs. Review content and policy changes before updates; no unreviewed bulk updates.
+- Preserve supporting files and required upstream licenses. Adding a reviewed upstream license notice does not authorize behavior changes.
+- For references outside a skill package, propose a pinned upstream URL before editing the link; a documentation link does not require an unrelated manager.
+- `nix-config` is project-owned, not an upstream CLI package; use the feature-branch and instruction-review workflow.
+- Skill additions/removals, root instruction changes, replacement of local modifications, and new managers need an exact proposal and owner approval. Retain custom assets of unknown ownership.
 
-Read [`VALIDATION.md`](VALIDATION.md) and run the applicable non-mutating checks before applying a configuration. Applying is a separate, owner-authorized action. Use the script for the target platform:
+Skills CLI records are canonical; there is no project-local synchronization manager or separate managed-assets lock.
 
-```bash
-./rebuild-nixos.sh
-./rebuild-darwin.sh
-./rebuild-linux.sh
-```
+## Commits, reviews, and application
 
-Standard `nixos-rebuild`, `darwin-rebuild`, and `home-manager` commands remain available when their exact host and action are known. Do not apply a configuration unless the owner explicitly requests it.
+Follow `AGENTS.md` for explicit owner authority and `VALIDATION.md` for checks and publication evidence. Evaluation and builds do not authorize activation.
+
+`rebuild-nixos.sh`, `rebuild-darwin.sh`, and `rebuild-linux.sh` apply configurations by default. Run them, setup scripts, or direct activation only when the owner explicitly requests the exact target and action.

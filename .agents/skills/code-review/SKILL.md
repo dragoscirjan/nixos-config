@@ -1,12 +1,6 @@
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
-license: MIT
-compatibility: Requires Git and a harness that can run two read-only subagents in parallel.
-metadata:
-  author: Matt Pocock
-  source: https://github.com/mattpocock/skills/tree/59db609eb1e18aaf59b63284d0e52255aff0c63c/skills/engineering/code-review
-  upstream-commit: "59db609eb1e18aaf59b63284d0e52255aff0c63c"
 ---
 
 Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
@@ -14,9 +8,11 @@ Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Keep both sub-agents read-only. They may inspect repository state and run non-mutating checks, but they must not edit files, commit, push, or post review comments.
+Both axes run as **parallel sub-agents** with fresh contexts so they do not pollute each other's context, then this skill aggregates their findings.
 
-Use the repository's configured issue tracker when one is available. If it is not available, ask the user for the originating issue or spec.
+Reviewers are read-only. Neither reviewer may edit files, change Git state, install tools, commit, publish, or delegate further. The parent must follow the target project's review, workspace, and delegation rules.
+
+Use the target project's documented tracker and existing configured tools. If available evidence does not identify the tracker or spec, ask the user. This review does not authorize setup commands, tool installation, or trust changes.
 
 ## Process
 
@@ -24,15 +20,17 @@ Use the repository's configured issue tracker when one is available. If it is no
 
 Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
 
-Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
+Resolve both the requested fixed point and `HEAD` to full commit IDs before delegation. Use argument-array process APIs and `git rev-parse --verify --end-of-options <revision>^{commit}`. Never insert user-provided revision text into shell source or treat it as a Git option.
 
-Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+Capture the diff command once using the immutable IDs: `git diff <fixed-point-sha>...<head-sha>` (three-dot, so the comparison is against the merge-base). Record the commit list with `git log <fixed-point-sha>..<head-sha> --oneline`. Pass only these pinned endpoints to the reviewers; do not silently change the comparison semantics.
+
+Confirm both endpoints resolve and the diff is non-empty before delegation. A bad ref or empty diff must stop here.
 
 ### 2. Identify the spec source
 
 Look for the originating spec, in this order:
 
-1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched through the repository's configured issue-tracker tools.
+1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
 2. A path the user passed as an argument.
 3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
 4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
@@ -63,7 +61,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Spawn both sub-agents in parallel
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+Issue both read-only sub-agent calls together, in the foreground, and aggregate the reports they return. Include the no-write, no-publication, and no-further-delegation boundaries in each child prompt.
 
 **Standards sub-agent prompt** should include:
 
