@@ -1,8 +1,20 @@
 # Local LLMs: one interface, several native engines
 
-**Research only, reviewed 20 November 2026.** No software, weights, network service, or Nix configuration has been installed or applied.
+**Research reviewed 20 November 2026; T01 specification draft added 28 November 2026.** No software, weights, network service, or Nix configuration has been installed or applied by this documentation work.
 
-## Recommendation
+## Start with the T01 specification draft
+
+For the agreed owner-first initiative [#15](https://github.com/dragoscirjan/nixos-config/issues/15) and specification task [#16](https://github.com/dragoscirjan/nixos-config/issues/16), review:
+
+1. [Technical specification](specification.md): proposed CLI/API behavior, versioned profiles, ownership, admission, access and Nix boundaries.
+2. [Compatibility and acceptance matrix](acceptance-matrix.md): candidate model/provider/version routes, certification tiers and R01–R09 acceptance checks.
+3. [Decisions and preserved evidence](decisions-and-evidence.md): owner decisions, research precedence and later launcher/admission findings.
+
+**Owner approval is pending.** No model/provider tuple is certified. The initial release covers GLM-5.3-Flash, Ripple-65B and explicitly selected Qwen3-Coder-Next; friends/browser work is deferred. llamactl is a candidate to qualify, not a selected framework. These documents do not authorize implementation, model downloads, live qualification or activation.
+
+The older recommendations below and in the research reports are preserved as historical alternatives. In particular, LiteLLM/Open WebUI and additional models are not mandatory components or scope of the agreed initial release. Use the decision record to distinguish agreed scope from proposals.
+
+## Earlier research recommendation (not a selected architecture)
 
 Keep **GLM-5.3-Flash** as a primary candidate. Use **Ripple-65B**, **Mistral Small 4**, and **gpt-oss-120b** as the main alternatives. Keep **Qwen explicitly opt-in and last resort**, not an automatic fallback.
 
