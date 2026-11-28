@@ -1,0 +1,51 @@
+# Local LLMs: one interface, several native engines
+
+**Research only, reviewed 20 November 2026.** No software, weights, network service, or Nix configuration has been installed or applied.
+
+## Recommendation
+
+Keep **GLM-5.3-Flash** as a primary candidate. Use **Ripple-65B**, **Mistral Small 4**, and **gpt-oss-120b** as the main alternatives. Keep **Qwen explicitly opt-in and last resort**, not an automatic fallback.
+
+Use existing software rather than a new inference engine:
+
+```text
+Browser users -> Open WebUI ---+
+                              +-> LiteLLM Proxy -> selected native Mac backend
+Agent / API clients ----------+                  LM Studio / oMLX / MLX-VLM /
+                                                 llama-server / Ollama
+```
+
+**Open WebUI is the browser interface; LiteLLM is the common API.** Neither adds model support or speculative decoding to an engine that lacks it. Initially route to only the backends actually needed, and allow only one large model to remain resident. For a simpler process-managed setup without per-user policy, llama-swap is an alternative to LiteLLM, not another mandatory layer.
+
+## Read the expanded investigation
+
+1. [Model/tool compatibility and acceleration](compatibility.md): GLM local routes, Ripple, Mistral, Nemotron, gpt-oss, Llama, and Qwen/Qwen 4 findings; concrete artifact sizes and evidence levels.
+2. [Shared API, browser interface, and private access](interface.md): gateway comparison, runtime ownership, memory scheduling, isolation, and client compatibility.
+3. [Expanded evidence register](expanded-sources.md): primary sources, pinned artifacts, runtime source snapshots, and limits.
+
+The original [baseline investigation](research.md) and [baseline sources](sources.md) retain the foundational speculative-decoding, cache, and memory analysis. Their original Qwen-first ranking is superseded by the expanded investigation.
+
+## Leading local configurations
+
+| Candidate | Concrete route | Inspected artifact size |
+|---|---|---:|
+| GLM-5.3-Flash | MLX oQ2e with retained MTP, through a compatible oMLX build | 110.30 GB |
+| GLM-5.3-Flash | GGUF UD-IQ2_XXS through a qualified llama.cpp / LM Studio runtime | 101.84 GB |
+| GLM-5.3-Flash | Higher-bit MLX with explicit SSD expert offload; experimental | Full artifact can exceed RAM; resident size must be measured |
+| Ripple-65B | GGUF Q4_K_M, or MLX with native MLX-VLM architecture support | 38.80 GB GGUF / 36.44 GB MLX |
+| Ripple-65B + DFlash2 | Native MLX-VLM documents the target/draft path | Target plus 8.08 GB BF16 draft, before runtime/cache |
+| Mistral Small 4, 119B/6.5B active | GGUF or MLX; publisher documents LM Studio and llama.cpp | 67.75 GB MLX 4-bit |
+| Mistral Medium 3.5, dense 128B | MLX 4-bit; qualify the exact runtime and license | 78.00 GB |
+| gpt-oss-120b | Harmony-aware MLX or GGUF/Ollama runtime | 63.39 GB MLX; Ollama `120b` manifest layers 65.37 GB |
+| Nemotron 3.5 Super | Native Ollama model; verify Mac release and loaded backend | `120b` manifest layers 90.15 GB |
+
+Sizes are decimal GB of files, **not runtime memory or tested performance**. Source revisions and qualifications are in the expanded report. A capacity-plausible artifact can still fail runtime admission or leave too little cache space.
+
+## Scope and owner preferences
+
+- **Capacity target: the owner's stated 128 GB Mac.** Exact chip/GPU details remain unverified; they are not a blocker for this research and no chip-specific speed estimate is assumed.
+- Workloads: coding/agents, chat/reasoning, personal devices, and possible private sharing with friends.
+- GLM remains in scope regardless of cloud catalogue labels. The owner reports a local run; its exact downloaded artifact and runtime are not yet identified.
+- Qwen-model avoidance is a selection preference, not a verified training-data provenance guarantee. Other publishers can use Qwen-generated synthetic data.
+- No official Qwen 4 release was verified in the inspected official catalogues. `qwen4_exp` is an internal architecture name used by **Qwen3.8-Flash-Next**; it is not proof of a separately released Qwen 4 product.
+- Compatibility findings distinguish publisher documentation, source support, artifact availability, and user reports. **No inference, quality, throughput, or multi-user tests were performed here.**

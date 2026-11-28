@@ -1,12 +1,26 @@
 {
   "version": 1,
   "skills": {
+    "archify": {
+      "source": "tt-a1i/archify",
+      "ref": "a0199aab7bc1e87821c286f9b297afb8f98894ec",
+      "sourceType": "github",
+      "skillPath": "archify/SKILL.md",
+      "computedHash": "d247fea14fa441325e381beff37bcb0ea391a1251c7bed1098e4ce7923530361"
+    },
     "asd-ste100-technical": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/documentation/asd-ste100-technical/SKILL.md",
-      "computedHash": "d4df0879924be3d153be32d3957f165c4e3361200aa5b904c2282240606fa47b"
+      "computedHash": "3d49c583f17da93f775e8e540339765434f9e238c2324b6eab975a3c06262f93"
+    },
+    "background-agents": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/background-agents/SKILL.md",
+      "computedHash": "fa28d97dcac1f65608d16ebdca9c6c9c4f58d522a3a189fc8fb04ac832e6826e"
     },
     "caveman": {
       "source": "dragoscirjan/ai",
@@ -15,47 +29,61 @@
       "skillPath": ".agents/skills/documentation/caveman/SKILL.md",
       "computedHash": "474dbba1cdcb84b0427557ac03cc6bc42d89f09f8f773e50a5df5fee6bae50fb"
     },
+    "cleanup-workspaces": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/cleanup-workspaces/SKILL.md",
+      "computedHash": "7d4b0f7ec7dcc73bcf3a1c5ef00fa9330effc52144b568dee4f82f85c734884d"
+    },
     "code-review": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/code-review/SKILL.md",
-      "computedHash": "ad3d3291a4c7b105af90b8e3c6646ad8a0ae28a80563faefacd5071c302bf0cd"
+      "computedHash": "62412a8ed86e5d2fca968650397db73c4803d82aed3c0447e680a9656078a408"
     },
     "coding": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/coding/SKILL.md",
-      "computedHash": "5ffd81d330ba8066dd8fbeeb0a9e85edf221863e3706d191326f122da4e550e6"
+      "computedHash": "0bbba5f9d780753f43ae921acb775d2e898394a73edd51b399ec9aa016a2499d"
     },
     "coding-with-rules": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/coding-with-rules/SKILL.md",
-      "computedHash": "dd788789abfc06c5bc637255fb81a58dab590a0c3f2abbcc98bbbe8440e1145c"
+      "computedHash": "28661cca4e7cf863c00d94d11bb231d958f2bc7439941970f6a28c0fdb4aa43a"
     },
     "debloat": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/debloat/SKILL.md",
-      "computedHash": "a3eb2c9d7078871107356c167007f01da6b6a828493823dcaeccf3cb261d03dc"
+      "computedHash": "182594dc849c39fb1ccd101e3e9e47cf86ae9c91c8684106dd0295ad82d68d52"
     },
     "document-project": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/documentation/document-project/SKILL.md",
-      "computedHash": "49bd50f4064bcc1115e85a84e614d1c8f0466ce573bbf2b933a00a7b188010fd"
+      "computedHash": "51a7f870c2ecb2a350cef0ba6607419066061899b90d69f3dcc6c13d9479a06e"
+    },
+    "excalidraw": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/documentation/excalidraw/SKILL.md",
+      "computedHash": "08212cfc4bcf4bd37f04ec8afd88fa860d09c43c350b80919cbc5e0ed545ec07"
     },
     "grill-me": {
-      "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "source": "mattpocock/skills",
+      "ref": "fcf0071560d32913c9d4f820e0d7ca467c881619",
       "sourceType": "github",
-      "skillPath": ".agents/skills/productivity/grill-me/SKILL.md",
-      "computedHash": "d19190ee3759a0dac52631012a8eddce789c1fb136f3c1bceda6468b4079cc2d"
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "computedHash": "9cdbb4b8f7a3aeaef82e6230c9e823500d4a8a1214c726cf342cf9829d34fc7d"
     },
     "grilling": {
       "source": "mattpocock/skills",
@@ -66,45 +94,59 @@
     },
     "initiative": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/productivity/initiative/SKILL.md",
-      "computedHash": "8580cf4f5724d66a1fb05e2b198cc0719ae95b88d2b781abff9de99df71e61f8"
+      "computedHash": "7d3e44439b6798c48453ed666b9de2eee40f98c908f4c60706fc68f0c3d051c4"
     },
     "instruction-maintenance": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/unpolished/instruction-maintenance/SKILL.md",
-      "computedHash": "18904c0e0b46f31dea120d59a389be7bb54fc78718e02e55bd669a14341a85fe"
+      "computedHash": "5b9ecd8f2bdd2a10891395aef05b14321fbf3ae668a37dd5be7532eaebc09068"
+    },
+    "isolated-workspace": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/utility/isolated-workspace/SKILL.md",
+      "computedHash": "40d54101cb65c85caaf87b75572f5992c95487c811c2601222bf53d7e84b5868"
     },
     "plan-tasks": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/productivity/plan-tasks/SKILL.md",
-      "computedHash": "05eb03c34bcdf3da49085764d4a542de81ecf5cca7669286d53d8f0057a4e396"
+      "computedHash": "4a17dfecc71a09bcc1cb314325b40c7694f9d88e1a061c53579a2a86ed47afd7"
     },
     "research": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/productivity/research/SKILL.md",
-      "computedHash": "4464fb1a869299d1ce79562267cdf9d752ac3061641f69d1e603756520198122"
+      "computedHash": "6bbf352a6e17f83b0de2feed25640d3eef4480a9c6b042ea97d46ddcc9fa1a9e"
     },
     "retro": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/productivity/retro/SKILL.md",
-      "computedHash": "f057ca51ef7de9d1a3d2378f42a53e578a1a36cbd89daf461e214a556a8d6b86"
+      "computedHash": "8b22b31a0a27064b6e7ff02a928a63d86f7664ed867fddde972611f293975e0e"
+    },
+    "scaffold": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/coding/scaffold/SKILL.md",
+      "computedHash": "bfc721e32c57e4639596d29a6b845dff151a999e8789a622de47e72315681bf9"
     },
     "specify": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/productivity/specify/SKILL.md",
-      "computedHash": "62aff9aa75a4e17403b8cce8586be0b130c36508d067de8d9d19594375c4714f"
+      "computedHash": "a1d5cdc8048797c550b6b54ecc70d5ccb972beff672fa3079b396a25445895bb"
     },
     "subagent-orchestration": {
       "source": "dragoscirjan/ai",
@@ -113,19 +155,26 @@
       "skillPath": ".agents/skills/unpolished/subagent-orchestration/SKILL.md",
       "computedHash": "d8aa47674ff5ddc9d44fd35b78f8a2ea22910d0fd27109a1ea8f0d5994092f88"
     },
+    "sync-my-agents": {
+      "source": "dragoscirjan/ai",
+      "ref": "main",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/agentic-work/sync-my-agents/SKILL.md",
+      "computedHash": "ff523de656489fb8fa531e1a99b314b20d9e53c06ac511f1c03de54c6fdb9cf5"
+    },
     "systematic-debugging": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/systematic-debugging/SKILL.md",
-      "computedHash": "473d5aca168f44ed974909a9a5fa397f9e8de2eb667e576aae0e40f99caadad1"
+      "computedHash": "5b3ceb987d719ed84788ce085e91ea0b9f06833594eabbd34572fabf619a5616"
     },
     "tdd": {
       "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "ref": "main",
       "sourceType": "github",
       "skillPath": ".agents/skills/coding/tdd/SKILL.md",
-      "computedHash": "7b39d1381170fa3c26929cf96b6c923341f4c67191143ee7ffe904ee6f812fb9"
+      "computedHash": "ef737697d9f9297e18d413389953ecedcdcc5fee1694240279c9d6beb6b1242e"
     },
     "unslop": {
       "source": "cursor/plugins",
@@ -135,18 +184,18 @@
       "computedHash": "eca0ad9fa3a3867c83f3aaf3a058e247a569c8976a68ca423a569b93eb86de5d"
     },
     "wait-what": {
-      "source": "mattpocock/skills",
-      "ref": "d80fa0f4ebe0c5714af0adf8670336065233ecc6",
+      "source": "dragoscirjan/ai",
+      "ref": "main",
       "sourceType": "github",
-      "skillPath": "skills/productivity/wait-what/SKILL.md",
-      "computedHash": "1921c02ea4046fd8f9c219140780233fe6e22e2fe4442961378da2ac31f3f403"
+      "skillPath": ".agents/skills/productivity/wait-what/SKILL.md",
+      "computedHash": "3ffcd0ec03e8cc427b38effb2cda99ded6f63f9415573166d4f4b53f4ca61622"
     },
     "writing-for-agents": {
-      "source": "dragoscirjan/ai",
-      "ref": "7c0599e3fa167004b5adb6cb38d46faa5f356e5e",
+      "source": "mattpocock/skills",
+      "ref": "5863806dd4e15c63174bee4e7515a4256792ecfa",
       "sourceType": "github",
-      "skillPath": ".agents/skills/agentic-work/writing-for-agents/SKILL.md",
-      "computedHash": "81185e664840a6ba48d63181bcc762e69f41ece031037cca75c8e5d95bf0f524"
+      "skillPath": "skills/productivity/writing-for-agents/SKILL.md",
+      "computedHash": "95da47fc97af998e85b7d7e6d57b3ac76727c1e290cfe9ea09005aacb826959f"
     }
   }
 }
