@@ -16,6 +16,8 @@ Check commands are canonical in `VALIDATION.md`, not evidence of execution. `npm
 
 ## Implementation and configuration
 
+For every code change, follow the [`tdd`](.agents/skills/tdd/SKILL.md) and [`coding-with-rules`](.agents/skills/coding-with-rules/SKILL.md) skills. Agree public test seams with the owner before writing tests, then follow the TDD loop and applicable language rules. If a required prerequisite is unavailable, stop the affected phase and obtain an owner decision instead of silently skipping either skill.
+
 Keep host-specific choices separate from reusable modules. `flake.nix` owns outputs, inputs, package sets, and configuration arguments.
 
 | Location | Ownership |

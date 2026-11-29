@@ -20,7 +20,7 @@ The older recommendations below and in the research reports are preserved as his
 
 ## Continue launcher and lifecycle qualification
 
-The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) provides deterministic fixture tests, an opt-in native launcher probe, provider integration boundaries and the pending D07 recommendation. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) confirms nine scoped observations and three admission/recovery limitations. No real model is loaded by that probe; final Mac M5 and native provider qualification remain pending.
+The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) provides 34 deterministic tests, six opt-in native CLI acceptance cases and provider boundaries. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) records 15 weightless observations and three admission/recovery limitations, including expanded concurrent-start, busy-switch and orphan-restart investigations. [Mac provider probes](provider-qualification.md) are prepared for later owner execution; the [D07 ADR](adr-0001-launcher-boundary.md) remains Proposed. Neither HTTP doubles nor the Linux fixture probe qualifies a real provider/model or the Mac M5.
 
 ## Earlier research recommendation (not a selected architecture)
 

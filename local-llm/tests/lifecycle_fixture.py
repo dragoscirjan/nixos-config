@@ -28,6 +28,7 @@ class FixtureState:
             "identity": secrets.token_hex(16),
             "control_token": secrets.token_urlsafe(32),
             "running": True,
+            "started_at": time.monotonic(),
             "active": 0,
             "cancelled": 0,
             "requests": 0,

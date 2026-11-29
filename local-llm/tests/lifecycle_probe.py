@@ -411,7 +411,7 @@ class Sandbox:
         return "\n".join(diagnostics.splitlines()[-15:])
 
 
-def exercise(sandbox, checks, findings):
+def exercise(sandbox, checks, findings, scenarios):
     sentinel = sandbox.start_sentinel()
     sandbox.start()
     alpha, beta = sandbox.create("alpha"), sandbox.create("beta")
@@ -455,14 +455,70 @@ def exercise(sandbox, checks, findings):
     sandbox.infer("beta", all_key)
     wait_for(lambda: not sandbox.state("alpha")["running"])
     checks.append("automatic switch stops owned prior backend")
-    sandbox.api("POST", "/api/v1/instances/alpha/start")
-    wait_for(lambda: sandbox.state("alpha")["running"])
-    require(
-        sandbox.state("beta")["running"],
-        "manual override stopped the other backend unexpectedly",
+    sandbox.api("POST", "/api/v1/instances/beta/stop")
+    barrier = threading.Barrier(2)
+
+    def start_at_barrier(name):
+        barrier.wait(timeout=5)
+        return sandbox.api("POST", "/api/v1/instances/" + name + "/start")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        starts = [pool.submit(start_at_barrier, name) for name in ["alpha", "beta"]]
+        for pending in starts:
+            pending.result(timeout=15)
+    wait_for(
+        lambda: sandbox.state("alpha")["running"] and sandbox.state("beta")["running"]
+    )
+    running = sum(bool(sandbox.state(name)["running"]) for name in ["alpha", "beta"])
+    scenarios["simultaneous_admin_starts"] = {
+        "configuredCapacity": 1,
+        "observedRunning": running,
+        "policySatisfied": running <= 1,
+    }
+    checks.append(
+        "simultaneous administrative starts investigated with weightless fixtures"
     )
     findings.append("management start bypasses max_running_instances=1")
     sandbox.api("POST", "/api/v1/instances/alpha/stop")
+    sandbox.stream("beta", all_key)
+    wait_for(lambda: sandbox.state("beta")["active"] == 1)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        switching = pool.submit(sandbox.infer, "alpha", all_key)
+        wait_for(
+            lambda: (
+                sandbox.api("GET", "/api/v1/instances/beta")["status"]
+                == "shutting_down"
+            )
+        )
+        waited = not switching.done() and sandbox.state("beta")["active"] == 1
+        replacement_early = bool(sandbox.state("alpha")["running"])
+        require(
+            waited and not replacement_early,
+            "replacement bypassed the active prior request",
+        )
+        sandbox.close_streams()
+        switching.result(timeout=15)
+    old = sandbox.state("beta")
+    replacement = sandbox.state("alpha")
+    ordered = not old["running"] and old["stopped_at"] <= replacement["started_at"]
+    require(ordered, "replacement started before recorded owned fixture shutdown")
+    prior_absent = False
+    try:
+        os.kill(old["pid"], 0)
+    except ProcessLookupError:
+        prior_absent = True
+    require(prior_absent, "prior fixture process exit is not confirmed after switching")
+    scenarios["busy_switch"] = {
+        "strategy": "drain",
+        "waitedWhilePriorActive": bool(waited),
+        "replacementStartedBeforeRelease": replacement_early,
+        "priorShutdownRecordedBeforeReplacementStarted": bool(ordered),
+        "priorProcessAbsentAfterSwitch": prior_absent,
+    }
+    checks.append(
+        "busy switch drains the active request before owned fixture replacement"
+    )
+    sandbox.infer("beta", all_key)
     sandbox.stream("beta", all_key)
     sandbox.stream("beta", all_key)
     wait_for(lambda: sandbox.state("beta")["active"] >= 2)
@@ -489,8 +545,38 @@ def exercise(sandbox, checks, findings):
     findings.append(
         "launcher crash can leave an owned backend alive; authoritative reconciliation required"
     )
+    crashed_pid = sandbox.process.pid
+    sandbox.start()
+    restored_before_recovery = sandbox.api("GET", "/api/v1/instances")
+    try:
+        after_restart = sandbox.api(
+            "GET", "/fixture/state", key=None, port=beta_state["port"]
+        )
+        orphan_after_restart = (
+            after_restart["identity"] == beta_state["identity"]
+            and after_restart["running"]
+        )
+    except (urllib.error.URLError, ConnectionError):
+        orphan_after_restart = False
+    scenarios["orphan_restart"] = {
+        "orphanReachableBeforeRestart": True,
+        "newControllerObserved": sandbox.process.pid != crashed_pid,
+        "orphanReachableAfterRestart": bool(orphan_after_restart),
+        "catalogNamesBeforeHarnessRecovery": sorted(
+            item["name"] for item in restored_before_recovery
+        ),
+        "catalogRunningBeforeHarnessRecovery": sum(
+            item["status"] == "running" for item in restored_before_recovery
+        ),
+        "harnessRecoveryAfterRestartObservation": False,
+    }
+    checks.append(
+        "controller restart observed while original orphan is still unreconciled"
+    )
+    sandbox.stop_launcher()
     sandbox.cleanup_backends()
     require(not sandbox.cleanup_errors, "fixture release after crash failed")
+    scenarios["orphan_restart"]["harnessRecoveryAfterRestartObservation"] = True
     sandbox.start()
     restored = sandbox.api("GET", "/api/v1/instances")
     require(
@@ -498,9 +584,111 @@ def exercise(sandbox, checks, findings):
         "instance configuration did not survive restart",
     )
     checks.append("configuration persistence after controlled orphan cleanup")
-    sandbox.infer("beta", all_key)
+    alpha_options = sandbox.api("GET", "/api/v1/instances/alpha")["options"]
+    alpha_options["auto_restart"] = True
+    sandbox.api("PUT", "/api/v1/instances/alpha", alpha_options)
+    sandbox.api("POST", "/api/v1/instances/alpha/start")
+    prior_boot = wait_for(
+        lambda: sandbox.state("alpha") if sandbox.state("alpha")["running"] else None
+    )
     sandbox.stop_launcher()
-    wait_for(lambda: not sandbox.state("beta")["running"])
+    sandbox.start()
+    booted = wait_for(
+        lambda: (
+            sandbox.state("alpha")
+            if sandbox.state("alpha")["running"]
+            and sandbox.state("alpha")["identity"] != prior_boot["identity"]
+            else None
+        )
+    )
+    scenarios["startup_autoload"] = {
+        "backendStarted": bool(booted["running"]),
+        "inferenceRequestsBeforeObservation": booted["requests"],
+    }
+    require(
+        booted["requests"] == 0,
+        "startup test accidentally used inference-triggered loading",
+    )
+    checks.append("configured startup autoload observed without an inference request")
+    sandbox.api("POST", "/api/v1/instances/alpha/stop")
+    alpha_options["auto_restart"] = False
+    sandbox.api("PUT", "/api/v1/instances/alpha", alpha_options)
+    sandbox.infer("beta", all_key)
+    before_restart = sandbox.state("beta")
+    sandbox.api("POST", "/api/v1/instances/beta/restart")
+    after_restart = wait_for(
+        lambda: (
+            sandbox.state("beta")
+            if sandbox.state("beta")["identity"] != before_restart["identity"]
+            else None
+        )
+    )
+    restarted_reply = sandbox.infer("beta", all_key)
+    scenarios["backend_restart"] = {
+        "identityChanged": after_restart["identity"] != before_restart["identity"],
+        "assignedPortPreserved": after_restart["port"] == before_restart["port"],
+        "replyAfterRestart": restarted_reply["model"] == "beta",
+    }
+    checks.append("explicit backend restart API replaces the owned fixture identity")
+    sandbox.api("POST", "/api/v1/instances/beta/stop")
+    race_names = ["race-one", "race-two"]
+    race_instances = [sandbox.create(name) for name in race_names]
+    race_key = sandbox.inference_key(race_instances, can_evict=False)
+    for name in race_names:
+        (sandbox.root / "state" / (name + ".ready")).touch()
+    request_barrier = threading.Barrier(2)
+
+    def request_at_barrier(name):
+        request_barrier.wait(timeout=5)
+        try:
+            sandbox.infer(name, race_key)
+            return {"instance": name, "outcome": "completed"}
+        except ProbeFailure as error:
+            return {"instance": name, "outcome": "rejected", "details": str(error)}
+
+    maximum = 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        raced = [pool.submit(request_at_barrier, name) for name in race_names]
+        pause = threading.Event()
+        while True:
+            observed = sandbox.api("GET", "/api/v1/instances")
+            maximum = max(
+                maximum,
+                sum(
+                    item["name"] in race_names and item["status"] == "running"
+                    for item in observed
+                ),
+            )
+            if all(pending.done() for pending in raced):
+                break
+            pause.wait(0.02)
+        outcomes = [pending.result(timeout=15) for pending in raced]
+    require(
+        any(item["outcome"] == "completed" for item in outcomes),
+        "automatic-start race produced no usable fixture",
+    )
+    scenarios["simultaneous_on_demand_starts"] = {
+        "requestsAttempted": 2,
+        "outcomes": outcomes,
+        "sampledMaximumRunning": maximum,
+        "capacitySatisfiedInSamples": maximum <= 1,
+        "measurement": "sampled controller-reported running status, not real weight allocation",
+    }
+    if maximum > 1:
+        findings.append(
+            "simultaneous automatic starts exceeded configured capacity in sampled fixture observations"
+        )
+    checks.append("simultaneous non-evicting inference-triggered starts investigated")
+    shutdown_targets = [
+        name
+        for name in race_names
+        if (sandbox.root / "state" / (name + ".json")).exists()
+    ]
+    require(shutdown_targets, "no owned running fixture available for shutdown check")
+    sandbox.stop_launcher()
+    wait_for(
+        lambda: all(not sandbox.state(name)["running"] for name in shutdown_targets)
+    )
     checks.append("graceful launcher shutdown stops its managed backend")
     require(sandbox.sentinel.poll() is None, "launcher stopped an unrelated fixture")
     require(
@@ -553,12 +741,18 @@ def main():
         "modelsLoaded": False,
         "checks": [],
         "verifiedLimitations": [],
+        "scenarios": {},
         "status": "FAIL",
         "finalMacQualification": "pending",
     }
     sandbox = Sandbox(binary)
     try:
-        exercise(sandbox, report["checks"], report["verifiedLimitations"])
+        exercise(
+            sandbox,
+            report["checks"],
+            report["verifiedLimitations"],
+            report["scenarios"],
+        )
         report["status"] = "probe-passed-framework-decision-pending"
     except (
         ProbeFailure,
