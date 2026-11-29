@@ -1,6 +1,6 @@
 # Local LLM platform: compatibility and acceptance matrix
 
-**Status: owner-approved acceptance contract, 29 November 2026 (PR #32). All runtime checks remain unexecuted.** Read with the [specification](specification.md) and [decisions and evidence](decisions-and-evidence.md). Scope comes from [#15](https://github.com/dragoscirjan/nixos-config/issues/15); this is the approved T01 / [#16](https://github.com/dragoscirjan/nixos-config/issues/16) acceptance contract.
+**Status: owner-approved acceptance contract, 29 November 2026 (PR #32). Full runtime acceptance remains unqualified; preliminary Linux observations do not certify Mac tuples.** Read with the [specification](specification.md) and [decisions and evidence](decisions-and-evidence.md). Scope comes from [#15](https://github.com/dragoscirjan/nixos-config/issues/15); this is the approved T01 / [#16](https://github.com/dragoscirjan/nixos-config/issues/16) acceptance contract.
 
 ## 1. Evidence and certification
 
@@ -101,7 +101,7 @@ The issues below track their task's contribution to the checks; a shared check I
 
 ## 4. Planned acceptance checks
 
-**A00: owner approval recorded on 29 November 2026. A01–A28: not run.** Document-only checks are recorded separately in the decision record. A procedure here is not a passing test. Each live check needs the separately approved environment, exact tuple, safe fixtures and measurement limits. Preserve failures as well as successful results. Do not stop unrelated resources or exercise dangerous memory pressure merely to demonstrate a negative case; use safe fault injection where possible and identify its limits.
+**A00: owner approval recorded on 29 November 2026. A01–A28: not fully qualified.** Preliminary Linux contributions are scoped in the [environment guide](qualification.md) and [lifecycle guide](lifecycle.md); they do not complete this acceptance matrix. Document-only checks are recorded separately in the decision record. A procedure here is not a passing test. Each live check needs the separately approved environment, exact tuple, safe fixtures and measurement limits. Preserve failures as well as successful results. Do not stop unrelated resources or exercise dangerous memory pressure merely to demonstrate a negative case; use safe fault injection where possible and identify its limits.
 
 ### Specification and client behavior
 

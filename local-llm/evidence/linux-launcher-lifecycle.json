@@ -1,0 +1,34 @@
+{
+  "kind": "weightless-native-launcher-qualification",
+  "platform": "linux",
+  "release": "v0.23.1",
+  "binaryCommitReported": "unknown",
+  "modelsLoaded": false,
+  "checks": [
+    "management/inference separation and running-only permission",
+    "custom backend assigned port, target readiness and model routing",
+    "unsupported protocol is passed through, not silently translated",
+    "no-evict key cannot start at configured capacity",
+    "automatic switch stops owned prior backend",
+    "stream client disconnect reaches the fixture backend",
+    "configuration persistence after controlled orphan cleanup",
+    "graceful launcher shutdown stops its managed backend",
+    "unregistered sentinel preserved across starts, switches, crash and shutdown"
+  ],
+  "verifiedLimitations": [
+    "management start bypasses max_running_instances=1",
+    "launcher does not serialize concurrent generations for one instance",
+    "launcher crash can leave an owned backend alive; authoritative reconciliation required"
+  ],
+  "status": "probe-passed-framework-decision-pending",
+  "finalMacQualification": "pending",
+  "cleanupErrors": [],
+  "completedAt": "2026-11-29T14:33:31.144425+00:00",
+  "sourceSha256": {
+    "local-llm/tests/lifecycle_fixture.py": "f420c5eca54c18c00ac4e870a300a58de9aa157004f28facfe55f7c3e568aba9",
+    "local-llm/tests/lifecycle_probe.py": "2bb02e3d3700a568547518f5ea772475317a547cef8d9f248f5a6c5c09e6eae9",
+    "local-llm/tests/test_lifecycle.py": "b07f4a3ec15724615c010405e99036e30455d7d836b1a74b5b79e86db48845cc"
+  },
+  "inspectedSourceRevision": "aaacae15c42bd6a07534ac9950983e8e128e47c0",
+  "releaseArchiveSha256": "3a26bf7f27b6da4ba7bbbe9b82e32c0c69c524137f441cb420fce86c916d964d"
+}

@@ -18,6 +18,10 @@ The older recommendations below and in the research reports are preserved as his
 
 [#17](https://github.com/dragoscirjan/nixos-config/issues/17) adds an optional, pinned test shell and dependency report. Follow the [qualification guide](qualification.md) to inspect them without installing or starting tools. After separate approval and owner tool provisioning, one short Linux Gemma request passed and its owned server stopped; see the [smoke-test evidence](evidence/linux-gemma4-smoke.json). This is not the common CLI/API or final Mac M5 qualification. Additional acquisition and runtime work still need their own scope.
 
+## Continue launcher and lifecycle qualification
+
+The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) provides deterministic fixture tests, an opt-in native launcher probe, provider integration boundaries and the pending D07 recommendation. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) confirms nine scoped observations and three admission/recovery limitations. No real model is loaded by that probe; final Mac M5 and native provider qualification remain pending.
+
 ## Earlier research recommendation (not a selected architecture)
 
 Keep **GLM-5.3-Flash** as a primary candidate. Use **Ripple-65B**, **Mistral Small 4**, and **gpt-oss-120b** as the main alternatives. Keep **Qwen explicitly opt-in and last resort**, not an automatic fallback.
