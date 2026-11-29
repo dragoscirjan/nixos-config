@@ -53,7 +53,7 @@ After separate approval, on either supported system:
 nix develop --no-write-lock-file .#local-llm-qualification
 ```
 
-The shell provides `llamactl`, the existing llama.cpp/Ollama packages, curl, jq, Git and Python. The Mac shell also supplies the locked MLX/MLX-LM/MLX-VLM Python dependencies. The Linux shell does not add the MLX stack or claim to test Apple GPU execution.
+The shell provides `llamactl`, the existing llama.cpp/Ollama packages, curl, jq, Git and Python. The Mac shell also supplies the locked MLX/MLX-LM/MLX-VLM Python dependencies, but their MLX build is **CPU-only: Metal is disabled**. This shell cannot qualify the MLX Metal backend. The Linux shell does not add the MLX stack or claim to test Apple GPU execution.
 
 Inspect the shell without starting a provider:
 
@@ -80,14 +80,14 @@ Inspected on 29 November 2026. The root nixpkgs input resolves to lock node `nix
 | koboldcpp | 1.110 | Existing basic-template package; inventoried but not needed in this shell. |
 | whisper-cpp | 1.8.7 | Existing basic-template package; inventoried but not needed in this shell. |
 | LM Studio | 0.4.18-1 | Existing extended-template package, marked unfree; inventoried but excluded from this shell. Its selected embedded engines still need inspection. |
-| MLX | 0.31.2 | Locked Python dependency, included only in the Mac environment. |
+| MLX | 0.31.2 | Included only in the Mac environment; the locked derivation sets `MLX_BUILD_METAL` to `false`, so this package cannot qualify Metal execution. |
 | MLX-LM | 0.31.3 | Locked Python package, included only in the Mac environment. |
 | MLX-VLM | 0.4.4 | Locked Python package, included only in the Mac environment; not the newer source snapshot in the model research. |
 | llamactl | 0.23.1 | Not in this nixpkgs pin; the owner approved the package described below. |
 
 The utility versions come from the same lock and are emitted in `inventory.tools`. No controller language/framework is selected by providing Python as a qualification utility.
 
-**Availability is not compatibility.** In particular, the locked MLX-VLM version does not establish the newer GLM/Ripple/DFlash2 support discussed in the research. #18 must inspect release/API behavior; later model tasks must qualify exact runtime/model pairs. Do not update the lock or install a newer runtime merely to replace an honest gap with a passing result.
+**Availability is not compatibility or GPU support.** The locked [MLX derivation](https://github.com/NixOS/nixpkgs/blob/d407951447dcd00442e97087bf374aad70c04cea/pkgs/development/python-modules/mlx/default.nix) explicitly sets `MLX_BUILD_METAL` to `false`; its source explains that Metal compilation requires separately reviewed native tooling. The JSON report records the actual flag in `mlxAcceleration.buildFlag` and `metalBuild: disabled`. Metal-enabled MLX qualification requires separately reviewed packaging or an approved external runtime, not just native execution of this shell. The locked MLX-VLM version also does not establish the newer GLM/Ripple/DFlash2 support discussed in the research. #18 must inspect release/API behavior; later model tasks must qualify exact runtime/model pairs. Do not update the lock or install a newer runtime merely to replace an honest gap with a passing result.
 
 ### Approved launcher package
 
@@ -104,6 +104,7 @@ This is repeatable packaging of a fixed **upstream-built binary**, not a reprodu
 
 ### External or later prerequisites
 
+- **Metal-enabled MLX:** the locked package disables Metal. A separately reviewed package or approved external runtime is required before MLX GPU qualification. Do not bypass sandboxing, use Xcode from the host or change the lock without explicit approval.
 - **LM Studio/llmster:** separately inventory the installed app, chosen GGUF/MLX engine and any headless runtime. `llmster` is not in the current package set. No proprietary application is installed here.
 - **oMLX:** not in the current package set. A separately approved package or exact external-runtime record is needed before its native tests. Research source references are not an installation record.
 - **Attached HTTP provider:** identify the actual provider/engine/model, ownership and credential references before attachment; do not record secret values or private endpoints publicly.
@@ -125,7 +126,7 @@ Existing Ollama stores (`/var/lib/ollama/models` for the NixOS service and `$HOM
 - **A23:** package data is reused from the existing templates; the JSON report records the locked versions, approved launcher artifact and external gaps. Proprietary apps and model weights are not silently acquired.
 - **A24:** the environment has no host/service imports, model-store overrides or automatic start hook. Seventeen evaluation assertions and three unsafe-fixture rejection checks pass for each supported system. No native Mac execution is claimed.
 - **Passed on 29 November 2026:** `nixpkgs-fmt` and Statix for all five Nix files; 17 positive and three negative evaluation checks per system; full inventory serialization; the no-build/no-write-lock flake check; explicit shell/package/check derivation evaluation for both systems; Bash syntax and ShellCheck for both embedded build phases; 24 relative documentation links, version/pin consistency and whitespace checks.
-- **Provenance check:** both declared archive hashes match the published GitHub release digests and their SRI conversions. Neither launcher archive nor packaged output is realized in the local store. The lock and all existing host/template files are unchanged.
+- **Provenance check:** both declared archive hashes match the published GitHub release digests and their SRI conversions. Neither launcher archive nor packaged output is realized in the local store. The lock and all existing host/template files are unchanged. The reviewed Metal-disabled MLX build flag is recorded rather than overridden.
 - **Not run:** actual builds, shell entry, native Mac checks and model/API tests, because acquisition/execution is not authorized. The default flake check omits Darwin, so its Nix definitions were evaluated explicitly instead; that is not native validation. `shfmt` and `jscpd` are unavailable and were not installed. No documentation build or Nix dependency-audit command is configured; no complete security/dependency audit is claimed.
 
 No dependency or binary was installed, no test environment entered, no model downloaded/run and no configuration applied during this task. #18 still needs separate approval for its actual acquisition and native tests.

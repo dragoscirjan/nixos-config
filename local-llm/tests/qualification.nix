@@ -25,7 +25,9 @@ let
   };
   assertions = {
     inventory-schema = inventory.schemaVersion == 1;
-    inventory-serializable = builtins.isString (builtins.toJSON inventory);
+    inventory-serializable =
+      let json = builtins.toJSON inventory;
+      in builtins.isString json && !(builtins.hasContext json);
     locked-input = builtins.match "[0-9a-f]{40}" inventory.nixpkgsRevision != null;
     platform = inventory.system == pkgs.stdenv.hostPlatform.system;
     candidate-pin = launcher.version == "0.23.1"
@@ -49,9 +51,12 @@ let
     no-gui-install = !inventory.entrypoint.installsGuiApplications;
     mlx-platform-scope = lib.all
       (package: package.included == pkgs.stdenv.hostPlatform.isDarwin)
-      inventory.mlxPackages;
-    inventory-file = shell ? LOCAL_LLM_QUALIFICATION_INVENTORY;
-    external-gates = builtins.length inventory.externalPrerequisites == 6
+      inventory.mlxPackages
+    && inventory.mlxAcceleration.buildFlag == "-DMLX_BUILD_METAL:BOOL=FALSE"
+    && inventory.mlxAcceleration.metalBuild == "disabled";
+    inventory-file = shell ? LOCAL_LLM_QUALIFICATION_INVENTORY
+      && builtins.isString shell.LOCAL_LLM_QUALIFICATION_INVENTORY;
+    external-gates = builtins.length inventory.externalPrerequisites == 7
       && lib.all (item: item ? status && item ? reason) inventory.externalPrerequisites;
   };
   failures = lib.attrNames (lib.filterAttrs (_: passed: !passed) assertions);

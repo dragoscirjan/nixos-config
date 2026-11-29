@@ -21,6 +21,13 @@ let
   python = if isDarwin then pkgs.python3.withPackages (ps: [ ps.mlx-lm ps.mlx-vlm ]) else pkgs.python3;
   clientTools = [ pkgs.curl pkgs.jq pkgs.git ];
   tools = clientTools ++ [ python ];
+  mlxMetalBuildFlag =
+    let
+      flag = lib.findFirst (lib.hasPrefix "-DMLX_BUILD_METAL:BOOL=") null
+        (lib.splitString " " pkgs.python3Packages.mlx.env.CMAKE_ARGS);
+      # CMAKE_ARGS also contains source derivation paths; this scalar flag is not a path.
+    in
+    if flag == null then null else builtins.unsafeDiscardStringContext flag;
 
   describe = attribute: package: included: {
     inherit attribute included;
@@ -49,7 +56,18 @@ let
     mlxPackages = map
       (name: describe "python3Packages.${name}" pkgs.python3Packages.${name} isDarwin)
       [ "mlx" "mlx-lm" "mlx-vlm" ];
+    mlxAcceleration = {
+      buildFlag = mlxMetalBuildFlag;
+      metalBuild = if mlxMetalBuildFlag == "-DMLX_BUILD_METAL:BOOL=FALSE" then "disabled" else "unqualified";
+      evidence = "pkgs/development/python-modules/mlx/default.nix at the recorded nixpkgs revision";
+      qualification = "Metal requires separately reviewed packaging or external-runtime approval; this shell does not provide a qualified Metal-enabled MLX runtime.";
+    };
     externalPrerequisites = [
+      {
+        name = "Metal-enabled MLX runtime";
+        status = "reviewed-packaging-or-external-runtime-approval-required";
+        reason = "The locked MLX package disables Metal; its presence in the Mac shell does not enable Apple GPU qualification.";
+      }
       {
         name = "LM Studio embedded engines";
         status = "inventory-before-use";
