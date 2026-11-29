@@ -1,6 +1,6 @@
 # Local LLMs: one interface, several native engines
 
-**Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** No software, weights, network service, or Nix configuration has been installed or applied by this documentation work.
+**Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** The research itself installed no software or weights and applied no system configuration. Later owner-approved implementation and Linux test evidence are recorded in the qualification guide below.
 
 ## Start with the approved T01 contract
 
@@ -16,7 +16,7 @@ The older recommendations below and in the research reports are preserved as his
 
 ## Prepare the qualification environment
 
-[#17](https://github.com/dragoscirjan/nixos-config/issues/17) adds an optional, pinned test shell and dependency report. Follow the [qualification guide](qualification.md) to inspect them without installing or starting tools. Entering the shell, acquiring binaries and running native/model tests still need separate approval.
+[#17](https://github.com/dragoscirjan/nixos-config/issues/17) adds an optional, pinned test shell and dependency report. Follow the [qualification guide](qualification.md) to inspect them without installing or starting tools. After separate approval and owner tool provisioning, one short Linux Gemma request passed and its owned server stopped; see the [smoke-test evidence](evidence/linux-gemma4-smoke.json). This is not the common CLI/API or final Mac M5 qualification. Additional acquisition and runtime work still need their own scope.
 
 ## Earlier research recommendation (not a selected architecture)
 
@@ -64,4 +64,4 @@ Sizes are decimal GB of files, **not runtime memory or tested performance**. Sou
 - GLM remains in scope regardless of cloud catalogue labels. The owner reports a local run; its exact downloaded artifact and runtime are not yet identified.
 - Qwen-model avoidance is a selection preference, not a verified training-data provenance guarantee. Other publishers can use Qwen-generated synthetic data.
 - No official Qwen 4 release was verified in the inspected official catalogues. `qwen4_exp` is an internal architecture name used by **Qwen3.8-Flash-Next**; it is not proof of a separately released Qwen 4 product.
-- Compatibility findings distinguish publisher documentation, source support, artifact availability, and user reports. **No inference, quality, throughput, or multi-user tests were performed here.**
+- Compatibility research distinguishes publisher documentation, source support, artifact availability, and user reports. The later Linux smoke fixture confirms one short reply only; it does not certify quality, throughput, long context, multi-user behavior or any Mac model/provider tuple.

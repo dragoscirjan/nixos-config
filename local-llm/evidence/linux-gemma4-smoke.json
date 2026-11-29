@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "kind": "owner-approved-manual-functional-smoke",
+  "completedAt": "2026-11-29T13:22:34.812442+00:00",
+  "configurationCommit": "7b81b82b1c679d8fff6354b1142875821ff3a338",
+  "finalQualificationTarget": "Mac M5",
+  "runtime": {
+    "name": "llama.cpp",
+    "version": "9842",
+    "commit": "6f4f53f",
+    "platform": "x86_64-linux",
+    "provisioning": "owner-provisioned Nix qualification output; no agent build or install",
+    "backend": "Vulkan",
+    "device": "Vulkan0",
+    "deviceName": "AMD Radeon RX 7900 XT (RADV NAVI31)",
+    "usableDeviceMemoryMiB": 20464
+  },
+  "model": {
+    "id": "google/gemma-4-26B-A4B-it",
+    "repository": "unsloth/gemma-4-26B-A4B-it-GGUF",
+    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+    "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+    "quantization": "UD-Q4_K_M",
+    "sizeBytes": 16947541728,
+    "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+    "sizeAndHashVerifiedBeforeExecution": true
+  },
+  "settings": {
+    "contextTokens": 512,
+    "maxOutputTokens": 16,
+    "batchSize": 32,
+    "microbatchSize": 32,
+    "parallel": 1,
+    "gpuLayersRequested": "all",
+    "automaticFit": false,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "warmup": false,
+    "jinja": true,
+    "reasoningBudget": 0,
+    "chatTemplateKwargs": {
+      "enable_thinking": false
+    },
+    "temperature": 0,
+    "stream": false,
+    "host": "127.0.0.1",
+    "port": "ephemeral",
+    "authentication": "ephemeral API key file in private temporary directory"
+  },
+  "fixture": {
+    "modelAlias": "per-test-ephemeral",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Reply with the single word READY."
+      }
+    ],
+    "expectedReply": "READY"
+  },
+  "bounds": {
+    "readinessTimeoutSeconds": 150,
+    "requestTimeoutSeconds": 90,
+    "totalRuntimeLimitSeconds": 240,
+    "memorySamplingIntervalSeconds": 0.2,
+    "minimumFreeVramMiB": 512,
+    "minimumAvailableHostMemoryGiB": 3,
+    "cleanup": "terminate and wait for only the owned server; kill that process if termination times out"
+  },
+  "observed": {
+    "status": "PASS",
+    "healthReady": true,
+    "modelAliasMatched": true,
+    "chatCompletionSucceeded": true,
+    "reply": "READY",
+    "promptTokens": 20,
+    "completionTokens": 2,
+    "totalTokens": 22,
+    "finishReason": "stop",
+    "readySeconds": 48.6,
+    "elapsedSeconds": 49.06,
+    "sampledMinimumFreeVramGiB": 0.94,
+    "sampledMinimumAvailableHostMemoryGiB": 28.41,
+    "resourceOrTimeGuardTriggered": false,
+    "layerOffloadCountCaptured": false,
+    "ownedProcessStopped": true,
+    "ephemeralCredentialRemoved": true,
+    "unrelatedProcessesStoppedByTest": 0,
+    "freeVramAfterShutdownMiB": 17310
+  },
+  "warnings": [
+    "enable_thinking via chat-template-kwargs is deprecated; the runtime recommends --reasoning on/off instead",
+    "The runtime corrected control-token types for </s>, <|tool_response> and <eos>, and adjusted the EOG list"
+  ],
+  "limitations": [
+    "One manually observed fixture, not an automated regression suite or reproducible performance benchmark",
+    "Weight-file size and system-wide sampled free memory are not measured model peak allocations",
+    "All GPU layers were requested, but the captured log did not include an independent per-layer placement count",
+    "Does not validate the declared 4096-token/512-output defaults, maximum context, quality, tools, streaming or cancellation",
+    "Does not validate a common API/controller, launcher lifecycle, admission, attached providers or remote access",
+    "Does not validate native Mac execution, MLX Metal support or any Mac model/provider tuple",
+    "Does not select a final framework or change declared model/profile defaults"
+  ]
+}

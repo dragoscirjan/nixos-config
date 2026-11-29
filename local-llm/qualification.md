@@ -2,7 +2,7 @@
 
 This adds an **optional test shell and a package-version report** for [#17](https://github.com/dragoscirjan/nixos-config/issues/17). It does not start an AI service, download models or change a machine's configuration.
 
-The owner approved #17 work after merging [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32); #16 is complete. The owner also approved the pinned `llamactl` package and then requested Linux AMD GPU configuration for Gemma 4 26B-A4B and Qwen3-Coder-30B-A3B, reserving installation and subsequent testing for the owner. **The agent has not installed/built tools, entered the shell, run models or activated services.** The owner-run installation command is below.
+The owner approved #17 work after merging [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32); #16 is complete. The owner also approved the pinned `llamactl` package and requested Linux AMD GPU configuration for Gemma 4 26B-A4B and Qwen3-Coder-30B-A3B. The owner provisioned the tools, then separately authorized Gemma acquisition and a bounded Linux functional test. That test passed; its evidence is below. **The agent did not install/build tools, enter the development shell or apply system configurations. The Mac M5 remains the final qualification target.**
 
 ## What is provided
 
@@ -71,9 +71,9 @@ Then perform the first owner-run GPU check, without loading a model or starting 
 llama-server --list-devices
 ```
 
-Send that output before starting inference. This machine reports a discrete AMD GPU with 20 GiB VRAM and a separate 2 GiB integrated GPU; select the discrete device by the reported device name, not an assumed `Vulkan0` index. Native device detection and memory use remain unverified until this check is run.
+Inspect that output before starting inference. On the tested Linux machine, the discrete RX 7900 XT appears as `Vulkan0` with 20,464 MiB usable VRAM. `Vulkan1` is integrated graphics; its reported shared-memory budget is not additional dedicated VRAM. On another machine, select the discrete device by its reported name, not an assumed index. Device discovery alone does not prove that a model fits.
 
-There is no shell hook that starts a daemon, loads a model, creates model directories or installs a GUI application. The shell does not override `OLLAMA_MODELS` or `LLAMA_CACHE`. It inherits the user's existing environment and is **not a sandbox**: manually running a tool can use its existing configuration, network and files. Do not start `llamactl`, Ollama, a model server or an attached-provider test until the T03 execution scope and safe configuration are approved. Do not use `pip install`, `brew install` or a vendor installer as an undocumented shortcut.
+There is no shell hook that starts a daemon, loads a model, creates model directories or installs a GUI application. The shell does not override `OLLAMA_MODELS` or `LLAMA_CACHE`. It inherits the user's existing environment and is **not a sandbox**: manually running a tool can use its existing configuration, network and files. Apart from the separately authorized Linux smoke test recorded below, starting providers or lifecycle tests still requires an approved execution scope and safe configuration. The smoke test is not blanket permission for additional models, downloads or provider starts. Do not use `pip install`, `brew install` or a vendor installer as an undocumented shortcut.
 
 Use `exit` to leave the shell. This does not stop or clean up independently started applications; ownership/release behavior is a later qualification requirement.
 
@@ -88,9 +88,28 @@ Use `exit` to leave the shell. This does not stop or clean up independently star
 
 Qwen uses Q4_K_S rather than the larger Q4_K_M to leave more GPU-memory headroom. These are file sizes, not total VRAM requirements. Initial manual-test settings are 4,096 context tokens, at most 512 output tokens per client request, one server slot, GPU-layer offload requested, and loopback port 8080. They are test inputs, not a fit/performance guarantee or implemented controller profiles. Run one model at a time and inspect available memory before loading; do not stop unrelated resources to make room.
 
-Model files are **not** downloaded by Nix or shell startup. Acquiring both later would need about 34.4 GB of disk space plus tool/cache space. Keep them in the existing user-owned GGUF store, verify their declared hashes before use, and do not acquire extra vision projectors for these text-only tests. The GPU device must be selected after the owner-run probe above; no machine-specific device index is hardcoded.
+Model files are **not** downloaded by Nix or shell startup. The two declared files total about 34.4 GB of disk space plus tool/cache space. Only Gemma was acquired by this workflow, after separate approval; Qwen was not downloaded. Keep them in the existing user-owned GGUF store, verify their declared hashes before use, and do not acquire extra vision projectors for these text-only tests. The GPU device must be selected after the owner-run probe above; no machine-specific device index is hardcoded.
 
 Gemma 4 E4B is excluded. These optional Linux checks do not replace the agreed Mac model families; Qwen3-Coder-30B-A3B is a different model from Qwen3-Coder-Next. There is no automatic fallback or shared-memory/multi-host scheduling.
+
+## Observed Linux functional smoke test
+
+On 29 November 2026, the owner authorized a short Linux check to confirm that the installed runtime could load the selected Gemma file and answer a local request. This is preliminary evidence, not final Mac M5 qualification or completion of the common CLI/API.
+
+The [structured evidence record](evidence/linux-gemma4-smoke.json) identifies the artifact, runtime, settings and observed result:
+
+- llama.cpp `9842` (`6f4f53f`), using the already installed Vulkan-enabled Nix output; no package was built or installed by the agent.
+- The pinned Gemma 4 26B-A4B UD-Q4_K_M file passed exact byte-size and SHA-256 verification before execution. No alternate model or quantization was substituted.
+- `Vulkan0` was selected explicitly. All GPU layers were requested and automatic fitting was disabled. The captured log did not include a per-layer placement count, so this does not independently certify every tensor's placement.
+- The temporary test used 512 context tokens, batch/microbatch 32, one slot, FP16 K/V cache and at most 16 output tokens. These are smoke-test overrides, not changes to the declared 4,096-token/512-output defaults.
+- An authenticated loopback-only endpoint used an ephemeral port and credential. `/health` became ready; `/v1/models` identified the test alias; one `/v1/chat/completions` request returned `READY` with 20 prompt tokens and two completion tokens.
+- Readiness took 48.60 seconds; the whole run took 49.06 seconds. These cold, single-run timings are not a throughput benchmark.
+- Sampled free VRAM never fell below 0.94 GiB, and sampled available host RAM never fell below 28.41 GiB. No resource/time guard fired. These are system-wide samples, not exact model peak-memory measurements.
+- The owned server exited, its temporary credential was removed, and device discovery after shutdown reported 17,310 MiB free on `Vulkan0`. No unrelated process was stopped, shared store relocated or persistent service activated.
+
+The runtime warned about the deprecated `enable_thinking` template argument and corrected several control-token classifications/EOG metadata while loading this artifact. The simple reply passed, but tool calls, stopping behavior beyond this fixture and tokenizer quality remain unqualified. New test commands should use the runtime's preferred `--reasoning off` control rather than copying the deprecated argument.
+
+The previous 3 GiB headroom allowance was a conservative planning estimate, not a reservation or measured Gemma requirement. The owner subsequently approved this bounded, short-context functional attempt. It does not establish that a 4K or 256K context will fit. Long-context, performance, cancellation, routing, ownership/admission and native Mac tests remain open; no framework or model/provider tuple is certified by this result.
 
 ## Dependency inventory at the current lock
 
@@ -142,14 +161,14 @@ Only opt-in flake outputs change. Existing AI package declarations are read as p
 
 The shared templates and their [eight existing consumers](specification.md#8-nix-host-consumers-and-storage-ownership) are unchanged. Both Macs, `tw-nixos` and the standalone Linux consumers keep their existing configuration. Nothing is globally added to `mac-m5` or `mac-m1`.
 
-Existing Ollama stores (`/var/lib/ollama/models` for the NixOS service and `$HOME/.ollama/models` for Home Manager) and `$HOME/Models/gguf` remain separate and untouched. No weight/cache conversion, relocation, directory creation, credential provisioning or remote-access change is part of this task.
+Existing Ollama stores (`/var/lib/ollama/models` for the NixOS service and `$HOME/.ollama/models` for Home Manager) remain separate from `$HOME/Models/gguf`. The environment does not create directories, convert weights or relocate caches. In the separately approved Linux follow-up, the owner created the writable GGUF directory and the agent acquired only the pinned Gemma file there. Test logs/cache and an ephemeral credential used a private temporary directory; no permanent credential or remote-access change was made.
 
 ## Evidence for A23 and A24
 
 - **A23:** package data is reused from the existing templates; the JSON report records the locked versions, approved launcher artifact and external gaps. Proprietary apps and model weights are not silently acquired.
 - **A24:** the environment has no host/service imports, model-store overrides or automatic start hook. Twenty evaluation assertions pass for each supported system, with four rejection checks on Linux and three on Mac. No native Mac execution is claimed.
-- **Passed on 29 November 2026:** `nixpkgs-fmt` and Statix for all six Nix files; 20 positive evaluation checks per system plus four Linux/three Mac rejection checks; full inventory serialization; the no-build/no-write-lock flake check; explicit shell/package/check derivation evaluation for both systems; Bash syntax and ShellCheck for both embedded build phases; 25 relative documentation links, version/pin consistency and whitespace checks.
-- **Provenance check:** both declared archive hashes match the published GitHub release digests and their SRI conversions. Neither launcher archive nor packaged output is realized in the local store. The lock and all existing host/template files are unchanged. The reviewed Metal-disabled MLX build flag is recorded rather than overridden.
-- **Not run:** actual builds, shell entry, native Mac checks and model/API tests, because installation and subsequent runtime testing are left to the owner. The default flake check omits Darwin, so its Nix definitions were evaluated explicitly instead; that is not native validation. `shfmt` and `jscpd` are unavailable and were not installed. No documentation build or Nix dependency-audit command is configured; no complete security/dependency audit is claimed.
+- **Initial implementation checks, 29 November 2026:** `nixpkgs-fmt` and Statix for all six Nix files; 20 positive evaluation checks per system plus four Linux/three Mac rejection checks; full inventory serialization; the no-build/no-write-lock flake check; explicit shell/package/check derivation evaluation for both systems; Bash syntax and ShellCheck for both embedded build phases; 25 relative documentation links, version/pin consistency and whitespace checks.
+- **Provenance check:** both declared archive hashes match the published GitHub release digests and their SRI conversions. The initial configuration-only checks did not acquire the launcher archives or realize its package; they were not native launcher tests. The owner later provisioned the tools. The agent's native checks cover only the installed llama.cpp runtime and the Gemma smoke fixture above. The lock and all existing host/template files are unchanged. The reviewed Metal-disabled MLX build flag is recorded rather than overridden.
+- **Not run by the agent:** dependency builds, development-shell entry, native launcher/provider lifecycle checks, native Mac execution and model/API tests beyond the one Linux fixture. The default flake check omits Darwin, so its Nix definitions were evaluated explicitly instead; that is not native validation. `shfmt` and `jscpd` were unavailable and were not installed. No documentation build or Nix dependency-audit command is configured; no complete security/dependency audit is claimed.
 
-No dependency or binary was installed, no test environment entered, no model downloaded/run and no configuration applied during this task. After the owner installs the tools and sends the device-probe output, the next step is to agree the bounded model/server tests for #18.
+No system configuration was applied or persistent service activated. The separately approved Gemma acquisition and short-lived Linux server are the only model/runtime follow-up recorded here. The next implementation task is [#18](https://github.com/dragoscirjan/nixos-config/issues/18), subject to PR #33 review/merge and an owner-approved task branch. The Linux result is an early functional check; the owner keeps final qualification on the Mac M5.
