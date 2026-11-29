@@ -14,6 +14,10 @@ For the agreed owner-first initiative [#15](https://github.com/dragoscirjan/nixo
 
 The older recommendations below and in the research reports are preserved as historical alternatives. In particular, LiteLLM/Open WebUI and additional models are not mandatory components or scope of the agreed initial release. Use the decision record to distinguish agreed scope from proposals.
 
+## Prepare the qualification environment
+
+[#17](https://github.com/dragoscirjan/nixos-config/issues/17) adds an optional, pinned test shell and dependency report. Follow the [qualification guide](qualification.md) to inspect them without installing or starting tools. Entering the shell, acquiring binaries and running native/model tests still need separate approval.
+
 ## Earlier research recommendation (not a selected architecture)
 
 Keep **GLM-5.3-Flash** as a primary candidate. Use **Ripple-65B**, **Mistral Small 4**, and **gpt-oss-120b** as the main alternatives. Keep **Qwen explicitly opt-in and last resort**, not an automatic fallback.

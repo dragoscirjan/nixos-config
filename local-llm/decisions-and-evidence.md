@@ -162,4 +162,4 @@ Approval summary, 29 November 2026:
 3. Acceptance checks are assigned to the existing task issues; see the issue mapping in the acceptance matrix. Implementation and live qualification still require separate authorization.
 4. The required families/integrations remain in scope without promising every combination, a selected framework or a numeric SLA.
 
-#16 remains open pending publication/merge of PR #32. The owner will decide when to merge; no merge, issue closure or start of #17 is performed by this approval record.
+The owner subsequently merged PR #32 and authorized starting #17 on 29 November 2026; #16 was then closed as completed. That later work has its own scope and evidence in the [qualification guide](qualification.md). The T01 approval itself did not authorize installation, model execution or system activation.
