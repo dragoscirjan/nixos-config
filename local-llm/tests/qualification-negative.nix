@@ -18,6 +18,14 @@ let
         upstream = launcher.upstream // { hash = "not-the-approved-hash"; };
       };
     };
+  } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    cpu-only-serving-build = rejects {
+      shell = shell // {
+        nativeBuildInputs = map
+          (package: if lib.getName package == "llama-cpp" then pkgs.llama-cpp else package)
+          shell.nativeBuildInputs;
+      };
+    };
   };
   failures = lib.attrNames (lib.filterAttrs (_: rejected: !rejected) cases);
 in

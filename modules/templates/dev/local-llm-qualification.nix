@@ -5,6 +5,7 @@ let
   inherit (pkgs) lib;
   system = pkgs.stdenv.hostPlatform.system;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
 
   basicPackages = (import ../app/ai-llm-basic.nix {
     inherit pkgs lib;
@@ -15,9 +16,17 @@ let
     inherit pkgs;
     isHomeManager = true;
   }).home.packages;
-  providerPackages = builtins.filter
+  selectedProviders = builtins.filter
     (package: builtins.elem (lib.getName package) [ "llama-cpp" "ollama" ])
     basicPackages;
+  providerPackages = map
+    (package:
+      if isLinux && lib.getName package == "llama-cpp"
+      then package.override { vulkanSupport = true; } else package)
+    selectedProviders;
+  llamaCpp = lib.findFirst (package: lib.getName package == "llama-cpp")
+    (throw "The basic AI template must provide llama-cpp")
+    providerPackages;
   python = if isDarwin then pkgs.python3.withPackages (ps: [ ps.mlx-lm ps.mlx-vlm ]) else pkgs.python3;
   clientTools = [ pkgs.curl pkgs.jq pkgs.git ];
   tools = clientTools ++ [ python ];
@@ -53,6 +62,19 @@ let
       (package: describe (lib.getName package) package
         (builtins.elem (lib.getName package) [ "llama-cpp" "ollama" ]))
       (basicPackages ++ guiPackages);
+    llamaCpp = {
+      inherit (llamaCpp) version;
+      requestedBackend = if isLinux then "vulkan" else "metal";
+      vulkanBuild = builtins.elem "-DGGML_VULKAN:BOOL=TRUE" llamaCpp.cmakeFlags;
+      metalBuild = builtins.elem "-DGGML_METAL:BOOL=TRUE" llamaCpp.cmakeFlags;
+      hipBuild = builtins.elem "-DGGML_HIP:BOOL=TRUE" llamaCpp.cmakeFlags;
+      cudaBuild = builtins.elem "-DGGML_CUDA:BOOL=TRUE" llamaCpp.cmakeFlags;
+      driver = "existing host graphics runtime; no driver installation or configuration";
+      nativeStatus =
+        if isLinux then "not-tested; select the discrete GPU after --list-devices"
+        else "not-tested; native Metal verification requires the Mac";
+    };
+    linuxGpuModels = if isLinux then import ../../../local-llm/linux-gpu-models.nix else { };
     mlxPackages = map
       (name: describe "python3Packages.${name}" pkgs.python3Packages.${name} isDarwin)
       [ "mlx" "mlx-lm" "mlx-vlm" ];
