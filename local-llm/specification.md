@@ -1,6 +1,6 @@
 # Local LLM platform: T01 compatibility specification
 
-**Status: draft for owner review, 28 November 2026.** This specifies proposed behavior; no platform interfaces below are implemented by this change. The initiative is agreed, but this technical specification is not yet approved.
+**Status: owner-approved technical contract, 29 November 2026 (PR #32).** This specifies required behavior, not implemented software. Approval covers the clarified single-API contract and initial safety policy; later implementation choices, live tests and system changes remain separately gated.
 
 - Scope authority: [initiative #15](https://github.com/dragoscirjan/nixos-config/issues/15).
 - Deliverable: [T01 / #16](https://github.com/dragoscirjan/nixos-config/issues/16).
@@ -8,15 +8,15 @@
 
 ## 1. Outcome and boundaries
 
-Provide one owner CLI/API over existing local inference providers. The initial inference host is the owner's stated **128 GB Apple Silicon Mac**; the owner's other machines are private clients. The host name in the repository does not establish its actual chip, GPU, OS, available memory, or performance. Record those during authorized qualification without reopening the agreed capacity target.
+Provide one owner CLI/API over existing local inference providers. **Use one API address, select a model, and run it on the Mac without hidden substitutions.** The application that runs the model is an internal setup choice, not another API address the client must select. Comparing possible setups during qualification does not require delivering several setups for each model. The initial inference host is the owner's stated **128 GB Apple Silicon Mac**; the owner's other machines are private clients. The host name in the repository does not establish its actual chip, GPU, OS, available memory, or performance. Record those during authorized qualification without reopening the agreed capacity target.
 
-The three required model families are GLM-5.3-Flash, Ripple-65B, and Qwen3-Coder-Next. Qwen requires explicit selection and is a last-resort option, never an automatic fallback. Each family needs at least one accepted target-only local route, or an explicit feasibility blocker returned to the owner for re-scope. A blocker is not an accepted substitute.
+The three required model families are GLM-5.3-Flash, Ripple-65B, and Qwen3-Coder-Next. Qwen requires explicit selection and is a last-resort option, never an automatic fallback. Each model must run on the Mac through that same API, with a tested baseline without optional acceleration. If a model cannot run acceptably, report an explicit feasibility blocker to the owner for re-scope. A blocker is not an accepted substitute.
 
 Integrations cover LM Studio/llmster, Ollama, llama.cpp, oMLX, MLX-LM, MLX-VLM, and an attached OpenAI-compatible HTTP provider. Integration means a provider adapter with declared capabilities; it does not certify every model on that provider.
 
 Required outcomes include lifecycle ownership, coordinated admission, accurate execution identity, private owner access, Nix integration, measured Mac baselines, and operational evidence. Friends' accounts, browser UI, public hosting, billing, training, Windows-native hosting, multi-host GPU scheduling, and universal model certification are excluded from the initial release. There is no numeric performance SLA.
 
-No dependency installation, weight download, imported-code execution, live model test, system tuning, activation, commit, or publication is authorized by this document. The owner authorized this documentation draft only. Later tasks retain their own execution gates.
+The owner authorized recording this approval, clarifying the wording, updating the existing GitHub issues and publishing the documentation through PR #32. This is not permission to merge, install dependencies, download weights, execute imported code, run models, tune the system or activate configurations. Later tasks retain their own execution gates.
 
 ## 2. Architecture contract, not a framework selection
 
@@ -77,19 +77,19 @@ Qualification must cover:
 
 ## 5. Admission, readiness and recovery
 
-**Proposed initial policy:** one admitted large target allocation and one active generation across platform-controlled providers. Its draft, prediction head, runtime buffers, cache, and offload residency all belong to the same budget. The owner reviews this conservative policy in D02; queue and resource thresholds are set from qualification, not invented here.
+**Owner-approved initial policy:** keep one large model loaded and generate one answer at a time across platform-controlled providers. The model's draft, prediction head, runtime buffers, cache and offload residency all belong to the same budget. D02's policy portion is approved; numeric queue and resource thresholds still require safe qualification planning.
 
 One authoritative admission mechanism must serialize all platform resource-increasing paths: explicit CLI/API load/start, inference-triggered load, model switch, service startup/preload, auto-restart, recovery, and managed-model loading in an attached provider. Do not rely solely on per-provider concurrency or launcher instance counts. Disable or constrain competing autoload policies within the platform's authorized resources.
 
 Logical sequence:
 
 1. Resolve the profile, authenticate/authorize, validate inputs and capability/limit constraints.
-2. Inspect current ownership and allocations; reconcile uncertainty before changing resources.
-3. Atomically reserve admission and record operation/resource handles before launch/load. Concurrent starts must not both pass an unchecked capacity observation.
-4. Prepare only authorized resources and verify the exact model identity and readiness within a bounded deadline.
-5. Route generation under its concurrency, context, output and lifetime limits.
-6. On switch, cancel/drain according to policy and confirm owned allocation release before admitting its replacement.
-7. Release the reservation only after release is confirmed. On timeout, crash, or uncertain provider state, retain an unavailable/uncertain reservation and block unsafe replacement until reconciliation.
+2. Serialize capacity-changing operations under the authoritative admission mechanism. Inspect current ownership and allocations; reconcile uncertainty before changing resources.
+3. For a model switch, retain admission authority while draining/cancelling and releasing the previous owned allocation. Keep its reservation until release is confirmed. If release fails or remains uncertain, block the replacement. Do not reserve or load the replacement first.
+4. With the previous allocation released, atomically reserve capacity for the selected model and record operation/resource handles before launch/load. Concurrent starts must not both pass an unchecked capacity observation or enter between a switch's release and replacement reservation.
+5. Prepare only authorized resources and verify the exact model identity and readiness within a bounded deadline.
+6. Route generation under its concurrency, context, output and lifetime limits. A second request, including one for the same already loaded model, must wait within the approved queue limit or receive an honest busy error; it must not start another active generation.
+7. Whenever an allocation is released, release its reservation only after release is confirmed. On timeout, crash, or uncertain provider state, retain an unavailable/uncertain reservation and block unsafe replacement until reconciliation.
 
 Proposed states are `inactive`, `reserved`, `starting`, `ready`, `busy`, `releasing`, and `failed/uncertain`. State changes must be inspectable and retry-safe. The exact persistence/locking mechanism is a T03/T05 design result, not prescribed here.
 
@@ -185,8 +185,8 @@ The qualification protocol must:
 
 ## 10. T01 review gate and downstream handoff
 
-T01 is ready for owner approval only when R01–R09 map to planned checks, all required integrations and model families are accounted for, missing decisions have owners, and preserved references distinguish research from measured results. Approval must identify the document revision and any accepted exceptions. Do not mark a live test passed or close #16 merely because a draft exists.
+The owner approved T01 on 29 November 2026 after reviewing the plain-language contract and initial safety rule. The reviewed starting point was PR #32 at commit `6e26bac1be27bc4ec82b1cac79dc96f0ff4d2c89`, with the single-API clarification and safety-policy approval recorded in this revision. R01–R09 map to planned checks, and later decisions retain their owners and gates. #16 remains open while the documentation PR awaits merge; approval does not mark any runtime test passed.
 
 T02 consumes the approved scope to prepare a Nix-managed qualification environment. T03 qualifies launcher/admission/adapter architecture. T04–T08 implement profiles, CLI and lifecycle/provider integration. T09–T11 qualify model families and acceleration. T12 completes Nix integration; T13 verifies private access and cross-provider behavior; T14 completes operator evidence and handover. The corresponding issues are #17–#29. Technical approval does not authorize any of these executions automatically.
 
-The [decision record](decisions-and-evidence.md) separates choices needed for specification approval from those due before qualification or a final contract. Review approval is currently pending.
+The [decision record](decisions-and-evidence.md) separates choices needed for specification approval from those due before qualification or a final contract. Specification approval is recorded; future qualification and final-release decisions remain pending.

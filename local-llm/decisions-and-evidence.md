@@ -1,14 +1,18 @@
 # Local LLM platform: T01 decisions and preserved evidence
 
-**Status: draft for owner review, 28 November 2026.** Supports the [specification](specification.md) and [acceptance matrix](acceptance-matrix.md) for [#16](https://github.com/dragoscirjan/nixos-config/issues/16). This is a technical decision/evidence record, not a final legal contract or implementation approval.
+**Status: owner-approved technical contract, 29 November 2026 (PR #32).** Supports the [specification](specification.md) and [acceptance matrix](acceptance-matrix.md) for [#16](https://github.com/dragoscirjan/nixos-config/issues/16). This is a technical decision/evidence record, not a final legal contract or implementation approval.
 
 ## 1. Authority and current state
 
-[#15](https://github.com/dragoscirjan/nixos-config/issues/15) records the agreed initiative: owner-first CLI/API, three model families, named provider integrations, mandatory Nix integration, measured functional acceptance without a numeric SLA, and deferred friends/browser scope. It explicitly leaves technical specification and implementation unapproved.
+[#15](https://github.com/dragoscirjan/nixos-config/issues/15) records the agreed initiative: owner-first CLI/API, three model families, named provider integrations, mandatory Nix integration, measured functional acceptance without a numeric SLA, and deferred friends/browser scope. It originally left technical specification and implementation unapproved; the later specification approval is recorded below. Implementation remains unapproved.
 
-For this T01 draft the owner authorized documentation work, selected branch `docs/local-llm-t01-spec`, and selected `local-llm/` for the documents. This does not authorize delegation, implementation, dependency installation, model downloads/tests, system changes, commits or publication. Specification approval remains pending.
+For the initial T01 draft the owner authorized documentation work, selected branch `docs/local-llm-t01-spec`, and selected `local-llm/` for the documents. That initial authorization did not approve the specification or grant implementation/execution/publication authority.
 
-The owner subsequently requested a pull request for easier review. That authorizes the task-scoped documentation commit, branch push and PR creation only; it does not approve the specification, close #16, authorize implementation or permit merging/applying configurations.
+The owner subsequently requested a pull request for easier review, authorizing the documentation commit, branch push and creation of [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32).
+
+On 29 November 2026, the owner replied **“Approved :) Let me know when to merge :)”** after being asked to approve the contract with clearer wording, the one-large-model/one-generation starting policy, and acceptance-check updates to the existing GitHub issues. The reviewed PR baseline was commit `6e26bac1be27bc4ec82b1cac79dc96f0ff4d2c89`; this revision records that approval and the clarified requirement: **one API address, select a model, run it on the Mac, no hidden substitutions**. The serving application is an internal setup choice; multiple working setups per model are not required.
+
+This is owner approval recorded from the working conversation, not a claim that a GitHub review was submitted. It authorizes these documentation/issue updates and their publication. It does not authorize merging, starting #17, installing dependencies, downloading/running models, delegation or system activation.
 
 Repository inspection started from commit `1fec7cd1e5fd6c9fef92ee3a7f0402307a31d57c`. The initial working tree was clean. The six existing `local-llm/` reports are tracked in this checkout. The issue's earlier description of uncommitted research is historical; do not manufacture GitHub URLs for new unpublished files. Use relative links here and confirm publication separately.
 
@@ -33,10 +37,10 @@ Other models and browser/gateway alternatives in the research remain useful cont
 
 **Owner means the repository/platform owner.** Future task executors prepare evidence and recommendations; the owner makes scope, security, resource, quality and execution-approval decisions. No executor or subagent is assigned by this record.
 
-### Decisions needed for T01 approval
+### T01 decisions approved on 29 November 2026
 
-- **D00 — approve the technical draft.** Owner reviews profile/capability semantics, ownership/admission invariants, proposed client operations, certification tiers, coverage and planned checks. Proposed result: approve the exact document revision with explicit edits/exceptions, while retaining the timed decisions below. Evidence: A00. **Status: pending.** This is not implementation approval.
-- **D02 (policy portion) — initial admission policy.** Proposed baseline: one large target allocation, including its draft/head/cache/runtime budget, and one generation across platform-controlled providers. Owner accepts or changes that policy at specification review. Numeric memory/pressure/swap/deadline/queue limits wait for safe qualification planning, not unrestricted experimentation. **Status: proposed, not approved.**
+- **D00 — approve the technical contract.** **Approved**, with the single-API wording clarified above and future decisions retained at their stated gates. Evidence: A00 and the owner approval record in section 1. This is not implementation approval.
+- **D02 (policy portion) — initial admission policy.** **Approved:** keep one large model loaded, including its draft/head/cache/runtime budget, and generate one answer at a time across platform-controlled providers. Numeric memory/pressure/swap/deadline/queue limits remain pending before live qualification.
 
 ### Decisions due before the affected implementation or live qualification
 
@@ -47,7 +51,7 @@ Other models and browser/gateway alternatives in the research remain useful cont
 | D03 | Name representative owner clients and protocol needs; select a small public/sanitized coding/tool fixture set and quality criteria. Proposed initial total context/output caps: 4,096/512, then 8,192/1,024 if safe; three measured repetitions after recorded warm-up. | Owner; client protocol choices before T04 interface freeze, workload/test conditions before T09–T11. | Pending. These numbers are test conditions, not an SLA. Include template/tool overhead and the actual tokenizer. |
 | D04 | Select private transport/access policy, bind addresses, inference/admin credential separation and secret provisioning. Prefer an existing approved private-access mechanism; do not add public ingress or a multi-user identity service by assumption. | Owner; before T13 remote-access tests and before any network exposure. | Pending. No private topology, credential value or public endpoint is recorded here. |
 | D05 | Approve metadata retention and provider/cache handling. Proposed default: no prompt/response-body logs, redacted operational metadata, no server-side tools. Determine cache isolation, permissions and deletion scope before enabling persistent sensitive data. | Owner; before testing with personal data or accepting operational retention behavior. | Pending. Provider defaults must be inspected; do not delete existing stores as a test shortcut. |
-| D06 | Select exact runtime/application/engine and model/converter/tokenizer/draft tuples; review licenses and any imported code. Prefer target-only native routes before acceleration. Inventory downloads and disk costs before requesting acquisition approval. Identify the owner's previous GLM artifact/runtime if available. | Owner approves selections and execution scope; task executor records provenance before installation/download/execution. | Pending. Source pins in the matrix are research candidates, not approved installs or weights. Missing earlier GLM details do not erase the owner report or block writing T01. |
+| D06 | Select exact runtime/application/engine and model/converter/tokenizer/draft tuples; review licenses and any imported code. Prefer native model setups without optional acceleration for the first baseline. Inventory downloads and disk costs before requesting acquisition approval. Identify the owner's previous GLM artifact/runtime if available. | Owner approves selections and execution scope; task executor records provenance before installation/download/execution. | Pending. Source pins in the matrix are research candidates, not approved installs or weights. Missing earlier GLM details do not erase the owner report or block writing T01. |
 | D07 | Qualify llamactl and a minimal adapter/admission architecture. Prove all platform start paths and attached-resource semantics. Adapt or reject the candidate if gaps cannot be closed without a justified component. | Owner reviews T03 findings after T02; no framework commitment required to approve T01 invariants. | Pending. Do not treat `max_running_instances: 1` as a complete cross-provider memory policy. |
 
 ### Decisions due before release or a final contract
@@ -67,11 +71,11 @@ The research reviewed on 20 November 2026 is retained without rewriting its hist
 |---|---|
 | [Baseline investigation](research.md) | Initial model/runtime/memory/speculation analysis. Its Qwen-first ranking is superseded by later owner scope, not adopted as a default. |
 | [Baseline sources](sources.md) | Primary references, artifact snapshots, tokenizer comparisons and speculative-method limits. Includes pinned Qwen3-Coder-Next and 4-/6-bit conversions. |
-| [Compatibility investigation](compatibility.md) | GLM local routes, Ripple native support and alternative-model comparisons; D/S/A/U distinctions. No local inference results. |
+| [Compatibility investigation](compatibility.md) | GLM local execution, Ripple native support and alternative-model comparisons; D/S/A/U distinctions. No local inference results. |
 | [Expanded evidence register](expanded-sources.md) | Pinned models/runtime source, artifact sizes, source/documentation conflicts, licenses and evidence limits. |
 | [Earlier interface investigation](interface.md) | Gateway/browser alternatives and lifecycle/API warnings. Its LiteLLM/Open WebUI preference is historical research, not the agreed launcher architecture. |
 
-Precedence for this task: explicit owner decisions and #15/#16 scope -> approved T01 revision when available -> research alternatives. Do not treat a research recommendation or this unapproved draft as implementation authority. Preserve primary-source conflicts and uncertainty instead of turning source recognition into certified compatibility.
+Precedence for this task: explicit owner decisions and #15/#16 scope -> this approved T01 contract -> research alternatives. Neither research recommendations nor specification approval grant implementation authority. Preserve primary-source conflicts and uncertainty instead of turning source recognition into certified compatibility.
 
 The existing registers preserve these critical model references:
 
@@ -135,7 +139,7 @@ Findings are mapped in specification section 8: eight AI-template-consuming outp
 
 ## 6. Review and validation record
 
-T01 owner approval (A00): **pending**. All runtime acceptance checks A01–A28: **not run**. No tuple has been certified and no Mac performance result is reported.
+T01 owner approval (A00): **approved on 29 November 2026**, as recorded in section 1. All runtime acceptance checks A01–A28: **not run**. No tuple has been certified and no Mac performance result is reported.
 
 Document-only validation observed on 28 November 2026:
 
@@ -149,11 +153,13 @@ For the separately authorized PR publication, `nix flake check --no-build --no-w
 
 The repository has no documentation build configured; `npm test` is a failing placeholder and was not run. Builds, native model tests, shell/Python application suites, duplicate-code and dependency audits were not run because no executable code, Nix configuration or dependency changed. No runtime acceptance check has passed by implication.
 
-Review prompts for the owner:
+Follow-up validation on 29 November 2026 passed the documentation checks again, including all 23 relative links, complete R01–R09/A00–A28/D00–D09 identifiers, and agreement between the matrix and the task-scoped assignments for all 28 runtime checks in #17–#29. The Linux no-build/no-write-lock flake check passed again; Darwin/native-model validation remains unrun. Two verified PR review gaps were corrected: A14 now tests simultaneous requests to an already loaded model, and the switch sequence confirms old-model release before reserving/loading its replacement. These are contract/check corrections, not runtime test results.
 
-1. Does D00 accurately capture the intended client behavior, identity, ownership and acceptance boundary?
-2. Is the conservative D02 initial admission policy acceptable?
-3. Are future decisions correctly assigned to gates, with no hidden framework/installation/activation approval?
-4. Are required families/integrations accounted for without promising every combination or an SLA?
+Approval summary, 29 November 2026:
 
-Approval should record the document/commit revision when available, explicit exceptions and unresolved gated decisions. Until then this package is a draft, not a completed #16 or authorization to start #17.
+1. D00 is approved with one client-facing API address and no requirement to deliver multiple model/application setups per model.
+2. D02's one-large-model/one-generation policy is approved; its numeric safety/queue limits remain pending.
+3. Acceptance checks are assigned to the existing task issues; see the issue mapping in the acceptance matrix. Implementation and live qualification still require separate authorization.
+4. The required families/integrations remain in scope without promising every combination, a selected framework or a numeric SLA.
+
+#16 remains open pending publication/merge of PR #32. The owner will decide when to merge; no merge, issue closure or start of #17 is performed by this approval record.

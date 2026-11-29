@@ -1,12 +1,12 @@
 # Local LLM platform: compatibility and acceptance matrix
 
-**Status: draft for owner review, 28 November 2026. All runtime checks are planned, not executed.** Read with the [specification](specification.md) and [decisions and evidence](decisions-and-evidence.md). Scope comes from [#15](https://github.com/dragoscirjan/nixos-config/issues/15); this is the proposed T01 / [#16](https://github.com/dragoscirjan/nixos-config/issues/16) acceptance contract.
+**Status: owner-approved acceptance contract, 29 November 2026 (PR #32). All runtime checks remain unexecuted.** Read with the [specification](specification.md) and [decisions and evidence](decisions-and-evidence.md). Scope comes from [#15](https://github.com/dragoscirjan/nixos-config/issues/15); this is the approved T01 / [#16](https://github.com/dragoscirjan/nixos-config/issues/16) acceptance contract.
 
 ## 1. Evidence and certification
 
 Research evidence retains its original meanings: **D** documented, **S** inspected source support, **A** artifact metadata, **U** unqualified, and **owner report** not independently reproduced. These labels are not passing test results.
 
-Proposed certification tiers:
+Approved certification criteria (no model or integration is certified yet):
 
 | Tier | Evidence needed | What it does not establish |
 |---|---|---|
@@ -21,7 +21,7 @@ Capability results within each tuple are independently `supported`, `unsupported
 
 ## 2. Model/provider coverage
 
-This grid is an investigation map, **not certified support**. All cells remain unqualified. `Candidate` means there is a research-backed path to investigate, not proof that it loads.
+This grid compares possible internal model/application setups, **not separate client API addresses or certified support**. The required result is one API address from which the owner selects a model. Multiple working setups for the same model are not required. All cells remain unqualified; `candidate` means a setup is worth investigating, not proof that it loads.
 
 | Required integration | GLM-5.3-Flash | Ripple-65B | Qwen3-Coder-Next |
 |---|---|---|---|
@@ -35,20 +35,20 @@ This grid is an investigation map, **not certified support**. All cells remain u
 
 Provider adapter integration remains required even where one model combination is unsupported. Explicitly reject unimplemented combinations. Do not add unrelated models to the initial release to hide a required family's feasibility blocker.
 
-### Candidate version/artifact register
+### Candidate setup/version/artifact register
 
 These are recorded research snapshots, not selected installed versions or minimum supported releases. Full source links and revision details remain in [expanded sources](expanded-sources.md) and [baseline sources](sources.md). All rows have **certification pending**.
 
-| Route ID | Target / quantization / artifact revision | Provider/runtime snapshot or version boundary | Qualification scope |
+| Setup ID | Target / quantization / artifact revision | Provider/runtime snapshot or version boundary | Qualification scope |
 |---|---|---|---|
 | GLM-01 | Unsloth GLM-5.3-Flash GGUF UD-IQ2_XXS, `a38483c8cd5df544f53d70fb281afe97369d5ab6`; 101.84 GB files. | llama.cpp `29b52d398b294509746ec0a3f28948a3107c0213` has architecture evidence; packaged build/flags pending. | Target-only baseline candidate; low-bit quality and memory fit untested. |
-| GLM-02 | Same exact GGUF candidate as GLM-01, not a cloud catalogue entry. | LM Studio/llmster application and selected GGUF engine versions pending; upstream source is not the packaged engine. | Alternative target-only route; identify earlier owner run if possible. |
+| GLM-02 | Same exact GGUF candidate as GLM-01, not a cloud catalogue entry. | LM Studio/llmster application and selected GGUF engine versions pending; upstream source is not the packaged engine. | Alternative baseline setup; identify the earlier owner run if possible. |
 | GLM-03 | Jundot oQ2e-MTP, `1ded42263305c0389534aa9a0f8905d373ef1e19`; 110.30 GB files. | oMLX source `9d0f474bcb698d123c9eafdae683d613a58ebcd2`; selected app/MLX dependencies pending. | First prove the target-only reference with MTP disabled. Tight headroom; fit not promised. |
 | GLM-04 | Same target as GLM-03; retained native MTP head and mode pinned separately. | Exact oMLX/MLX dependency tuple and activated head/settings pending. | Additional native-MTP profile only after GLM-03 passes. No assumed speed gain. |
 | GLM-05 | Jundot oQ4e-MTP, `3b7a583188e4cacf1cfa61de7f075fbb18664dd9`; 186.40 GB files. | Same oMLX source snapshot, checkpoint eligibility and dedicated adapter require qualification. | Optional experimental expert-offload capacity route; not required to establish the first target-only baseline. Separate approval/storage budget. |
 | GLM-06 | Selected compatible low-bit MLX artifact; GLM-03 is a candidate, not proven interchangeable. | MLX-VLM `22592742ba2b9c56acd37982e0dacd5f61b662ee` has native GLM/MTP source; installed server/dependencies pending. | Alternative native route; target-only before any MTP certification. |
 | RIP-01 | AtomicChat conventional `Ripple-65B-Preview-Q4_K_M.gguf`, `df550a7178a87bbfb6ee2bdbd37603c553d536ee`; 38.80 GB. | llama.cpp snapshot above; exact packaged build pending. | Target-only dense comparison; no substitution of `AD-` variants. |
-| RIP-02 | Same exact conventional GGUF as RIP-01. | LM Studio/llmster embedded engine and application versions pending. | Alternative target-only route, conditional on packaged architecture support. |
+| RIP-02 | Same exact conventional GGUF as RIP-01. | LM Studio/llmster embedded engine and application versions pending. | Alternative baseline setup, conditional on packaged architecture support. |
 | RIP-03 | frogggias Ripple MLX 4-bit, `4a33b33f043f41a51ae7236edd440d64cfa7cc94`; 36.44 GB. | MLX-VLM snapshot above has native Ricursive implementation; installed dependency tuple pending. | Target-only through reviewed native loading, not automatic checkpoint Python execution. |
 | RIP-04 | Exact RIP-03 target plus official DFlash2 draft `35609b3be3dd08a822b3ba1257c1ea5dd6f87632`; draft files 8.08 GB. | Native MLX-VLM verifier/drafter snapshot above; target/draft revision and conversion compatibility remain unproven. | Independent DFlash2 correctness and latency comparison; publisher H100 results do not certify this target. |
 | QWN-01 | mlx-community Qwen3-Coder-Next 4-bit, `7b9321eabb85ce79625cac3f61ea691e4ea984b5`; 44.84 GB. | MLX-LM `2d4df8d94a80c0f9f8794e54fafee08728b04fc6`, MLX-VLM or oMLX snapshots above; qualify each separately. | Explicit-selection target-only baseline. 6-bit is a separate candidate revision, not an automatic upgrade. |
@@ -79,9 +79,29 @@ Record images, structured output, Responses API, Anthropic protocol, accurate us
 
 R10 (friends/browser UI) is deferred to #30 and does not block initial-release acceptance.
 
+### Acceptance checks in the existing issues
+
+The issues below track their task's contribution to the checks; a shared check ID does not require every task to repeat the full end-to-end test. #28 verifies integrated behavior, and #29 consolidates the evidence. Existing dependencies and execution-approval boundaries remain in force. All task checklists stay unchecked until evidence exists.
+
+| Issue | Acceptance checks in task scope |
+|---|---|
+| [#17](https://github.com/dragoscirjan/nixos-config/issues/17) | A23, A24 |
+| [#18](https://github.com/dragoscirjan/nixos-config/issues/18) | A03, A06, A10, A11, A12, A14, A15, A16, A18, A21, A23 |
+| [#19](https://github.com/dragoscirjan/nixos-config/issues/19) | A01, A02, A03, A04, A05, A07, A08, A09, A21, A22 |
+| [#20](https://github.com/dragoscirjan/nixos-config/issues/20) | A06, A07, A10, A11, A12, A14, A15, A16, A17, A18, A19 |
+| [#21](https://github.com/dragoscirjan/nixos-config/issues/21) | A03, A04, A05, A06, A08, A09, A10, A11, A12, A13, A15, A16, A17, A18, A22, A23 |
+| [#22](https://github.com/dragoscirjan/nixos-config/issues/22) | A03, A05, A06, A09, A10, A11, A12, A13, A16, A17, A18, A22, A23 |
+| [#23](https://github.com/dragoscirjan/nixos-config/issues/23) | A03, A05, A06, A08, A09, A10, A11, A12, A13, A15, A16, A17, A18, A22, A23 |
+| [#24](https://github.com/dragoscirjan/nixos-config/issues/24) | A02, A05, A06, A08, A09, A25, A26, A27 |
+| [#25](https://github.com/dragoscirjan/nixos-config/issues/25) | A02, A05, A06, A08, A09, A25, A26, A27 |
+| [#26](https://github.com/dragoscirjan/nixos-config/issues/26) | A02, A05, A06, A08, A09, A25, A27 |
+| [#27](https://github.com/dragoscirjan/nixos-config/issues/27) | A07, A20, A21, A22, A23, A24 |
+| [#28](https://github.com/dragoscirjan/nixos-config/issues/28) | A01, A02, A03, A04, A05, A06, A07, A08, A09, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, A20, A21, A22, A25, A26, A27 |
+| [#29](https://github.com/dragoscirjan/nixos-config/issues/29) | A23, A24, A25, A26, A27, A28 |
+
 ## 4. Planned acceptance checks
 
-**All statuses: not run**, except that T01's document-only static checks will be reported separately after drafting. A procedure here is not a passing test. Each live check needs the separately approved environment, exact tuple, safe fixtures and measurement limits. Preserve failures as well as successful results. Do not stop unrelated resources or exercise dangerous memory pressure merely to demonstrate a negative case; use safe fault injection where possible and identify its limits.
+**A00: owner approval recorded on 29 November 2026. A01–A28: not run.** Document-only checks are recorded separately in the decision record. A procedure here is not a passing test. Each live check needs the separately approved environment, exact tuple, safe fixtures and measurement limits. Preserve failures as well as successful results. Do not stop unrelated resources or exercise dangerous memory pressure merely to demonstrate a negative case; use safe fault injection where possible and identify its limits.
 
 ### Specification and client behavior
 
@@ -106,7 +126,7 @@ R10 (friends/browser UI) is deferred to #30 and does not block initial-release a
 | A11: attached provider | Attach to a running provider with a pre-existing allocation; infer, cancel and detach; request forbidden stop/unload. | Provider and unrelated allocation stay intact. Forbidden management has an explicit error; uncertain identity/admission rejects work. |
 | A12: model in attached provider | Explicitly delegate a new distinguishable model allocation while another remains loaded; load/infer/unload it. | Only the delegated allocation is released. Pre-existing/shared ownership cannot be claimed by name; ambiguous providers reject this mode. |
 | A13: adapter live coverage | Exercise declared operations/features for each of the seven named integrations with an approved supported tuple. | Live results plus contract tests establish C1 scope; exact unsupported modes/combinations are documented. No blanket model certification. |
-| A14: simultaneous starts | Race two platform starts/switches across different provider families, including explicit admin and inference paths. | At most the admitted large allocation policy is granted; others queue or reject safely. Reservations include startup and drafts. |
+| A14: simultaneous starts and requests | Race two platform starts/switches across different provider families, including explicit admin and inference paths. Also send two inference requests to the same already loaded model; exercise cross-provider request paths with controlled fixtures. | At most one large model allocation and one active generation are admitted. The second request waits within approved queue/deadline limits or receives an explicit busy error; no second generation starts. Reservations include startup and drafts. |
 | A15: alternate start paths | Exercise startup autoload, manual platform CLI/API load, inference-triggered load, restart and recovery. | Every resource-increasing platform path uses the same authoritative admission mechanism. Framework API/UI bypass is prevented within the managed boundary or excluded from exposure. |
 | A16: switch/release | Keep old model busy, request switch, then inject unload timeout/failure. | Defined drain/cancel behavior; replacement waits for confirmed release. Unknown release keeps admission blocked, not optimistically free. |
 | A17: failures/retries | Inject provider crash, readiness timeout and interruption after partial stream/tool output. | Honest error; bounded cleanup; no automatic replay, silent fallback or duplicate tool/generation action. |
@@ -122,7 +142,7 @@ R10 (friends/browser UI) is deferred to #30 and does not block initial-release a
 | A22: secrets/data/tool isolation | Inspect safe config/log fixtures and runtime retention settings; produce tool calls and errors. | No secret values in Git/Nix store or shared evidence; no default prompt-body logging or server-side tool execution. Document provider/cache retention limits and approved deletion behavior. |
 | A23: inventory/reproducibility | Compare dependency/artifact inventory with approved Nix declarations and external application/runtime/model records. | Pinned reproducible tooling where feasible; external artifacts labelled honestly; no duplicate package/store ownership or implicit download/preload. |
 | A24: host opt-in/platform checks | Inspect imports and opted-in host; run applicable `VALIDATION.md` evaluations for changed outputs and shared consumers. | Only selected services enabled; existing packages/storage preserved. List each checked/unrun Darwin/NixOS/Home Manager output; eval/build is not activation. |
-| A25: target-only baselines | Execute the approved fixture/context/repetition protocol on the actual Mac for each family. | At least one C2 local route per family, or owner-visible feasibility blocker requiring re-scope. Record quality, timings, limits, failures and memory observations; no invented SLA. |
+| A25: target-only baselines | Execute the approved fixture/context/repetition protocol on the actual Mac for each family. | Each model family has a C2-tested baseline running on the Mac through the same API, or an owner-visible feasibility blocker requiring re-scope. Multiple working internal setups per model are not required. Record quality, timings, limits, failures and memory observations; no invented SLA. |
 | A26: additional mode correctness | Compare GLM MTP and Ripple DFlash2 to their exact target-only references; offload separately if approved. | Actual active mode and compatible target/draft proven; token/distribution/quality checks justified; latency/resource outcomes recorded, including regressions. No paper speedup substituted for measurement. |
 | A27: safety/baseline approval | Verify measurement tools/limits before runs; exercise approved safe abort cases and review results. | Owner approves workload quality and eventual resource/context/performance thresholds. Unsafe/missing limits block execution; failures do not trigger guard bypass. |
 | A28: operational handover | Within separately approved scope, follow documented reinstall/start/stop/recovery/rollback and credential/cache operations. | Versioned non-sensitive evidence, operator walkthrough results and known gaps; no promise of data rollback from Nix rollback alone. T14 handover is reviewed by owner. |
