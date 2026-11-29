@@ -2,6 +2,10 @@
 
 Modular NixOS configuration for multiple machines with basic and extended development profiles.
 
+## Developer workflow
+
+To check or test the repository without applying system configuration, follow the [mise/uv development guide](DEVELOPMENT.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) and [VALIDATION.md](VALIDATION.md) for contribution and validation requirements.
+
 ## Quick Install
 
 On a fresh NixOS install, just run:

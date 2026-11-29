@@ -10,7 +10,7 @@
 
 ## Setup and development
 
-Work from the repository root. Nix checks need Nix with flakes and `nix-command`; shell checks need the declared interpreter; VM tests need Python. No minimum Nix or Python version is declared. `flake.lock` records input revisions; use current `flake.nix` outputs rather than a copied host inventory.
+Work from the repository root. Nix checks need Nix with flakes and `nix-command`; shell checks need the declared interpreter. No minimum Nix version is declared. The repository development environment targets Nix-provided CPython 3.13; follow [DEVELOPMENT.md](DEVELOPMENT.md) when using the mise/uv workflow. `flake.lock` records Nix input revisions; `uv.lock` records Python development dependencies. Use current `flake.nix` outputs rather than a copied host inventory.
 
 Check commands are canonical in `VALIDATION.md`, not evidence of execution. `npm test` is a failing placeholder, not a test suite. No documentation site or build is configured.
 

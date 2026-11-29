@@ -12,6 +12,8 @@ For every change:
 
 Run commands from the repository root.
 
+Optional task aliases are documented in [DEVELOPMENT.md](DEVELOPMENT.md). After explicit dependency setup, `mise run check` runs non-mutating developer checks, `mise run test` runs the first-party Python suites and workflow CLI tests, and `mise run validate` also runs the no-build flake check. These aliases do not replace affected-host evaluation or other requirements in this document. Ordinary check/test tasks use the existing project environment without installing dependencies there or downloading runtimes. Workflow CLI acceptance tests may synchronize the reviewed lock from the local cache into disposable test environments; they must remain offline, build-free and separate from existing project, user and provider environments.
+
 ### Nix
 
 For flake, module, host, or template changes:
