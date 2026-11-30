@@ -365,6 +365,16 @@ class Profile:
             )
         } | {"pin": self.pin, "readiness": "unknown", "actual_execution": None}
 
+    def generation_limits(self) -> tuple[int, int, int]:
+        """Return context tokens, output tokens and request milliseconds."""
+        row: JsonObject = json.loads(self._encoded)
+        limits = _object(row["limits"], "limits")
+        return (
+            _number(limits["context_tokens"], "context tokens", 2**31 - 1, 2),
+            _number(limits["output_tokens"], "output tokens", 2**31 - 1),
+            _number(limits["request_ms"], "request milliseconds", 2**31 - 1),
+        )
+
     def require_launchable(self) -> None:
         if not self.enabled or self.tier != "certified":
             raise OwnerError(

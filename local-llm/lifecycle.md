@@ -61,19 +61,49 @@ The probe also confirmed a source-defined configuration detail: `idle_timeout <=
 
 For [#20](https://github.com/dragoscirjan/nixos-config/issues/20), use one authoritative admission/ownership mechanism around every platform start, switch and generation path. Keep raw management authority private, prevent inference clients from bypassing that mechanism, and confirm actual provider release before freeing a reservation. Unknown state stays blocked. Preserve attached applications and unrelated allocations. This is the existing specification requirement, not a reason to stack another proxy framework by default.
 
-### T05 fixture-only start and recovery
+## T05: Integrate the host lifecycle guard
 
-Run the guard tests from the repository root with Python 3.13:
+Provision one private persistent directory on a local filesystem, owned by the controller user with no group or other access. All controller instances on the host must share this directory. Do not move it or remove the lock or reservation to clear a conflict. Retain the exact old profile pins and bindings in the catalog while reservations can still reference them.
+
+- **Owner commands:** Pass the guard to the trusted [owner dispatcher](owner-cli.md). Use `startup` for recovery and optional preload, and `restart` for the same selected reservation. Do not enable launcher autoload, direct restart or raw management as a parallel path.
+- **Inference:** Give the inference route only `generate`, not owner operations or raw provider access. Pass a cancellation signal, close the stream on disconnect, and bound downstream writes to the request deadline. Cold starts are off by default. If enabled by trusted host setup, they only load into an empty slot; inference never switches another reservation.
+- **Busy host:** The guard does not queue. A concurrent operation or a different resident pin gets `resource_conflict`. A switch requested during a live stream gets the same error: finish or cancel the stream before retrying. After interruption, an explicit stop or switch can cancel only the recorded work, and cannot proceed without proof that the work ended.
+
+### Adapter contract
+
+Implement the `ProviderAdapter` contract in [`owner/runtime.py`](owner/runtime.py). Adapters are trusted registered code, bound to catalog provider/resource IDs. They must honor absolute monotonic deadlines, validate the exact execution identity and enforce the profile's resource budget. The target and any matching draft use the same pinned reservation. Check host headroom before load and generation, including observable external allocations. Return a refusal if a safe check cannot be made.
+
+| Ownership | Allowed operations |
+|---|---|
+| Managed provider | Start and release the recorded owned instance and allocation only. |
+| Attached provider | Verify an existing allocation and serve inference. Stop detaches the guard without unloading the model or stopping the provider. The remaining allocation still counts against host headroom. |
+| Managed model in an attached provider | Load or unload only an explicitly delegated, distinguishable allocation. Never stop the provider or touch a pre-existing allocation. |
+
+Revalidate ownership at each mutation. Use the recorded operation ID and verified allocation handle, not a model name or stale PID. After a lost reply with no handle, recover only if the adapter can prove the recorded operation owns the affected resources. A successful unload or cancel reply is not proof; verify absence or, for cancelled generation, verify the same allocation is idle. Unknown, stale or unreadable records block replacement. Startup reconciliation is inspection-only and never replays requests. If load cannot be safely interrupted, stop sending output and retain the reservation until it can be verified.
+
+Validate the inference payload and count the input with the exact pinned template and tokenizer, including tools and formatting. Enforce the supplied output cap and request deadline in the provider. The guard checks the rendered input plus the requested output against the profile context cap. Reject unsupported features and parameters instead of silently rewriting them. Do not execute tool calls, download artifacts, or choose another profile.
+
+### Verify with controlled fixtures
+
+From the repository root, run:
 
 ```sh
 python3.13 -B -m unittest discover -s local-llm/tests -p test_runtime_guard.py
 ```
 
-The tests use two synthetic profile pins, a controlled provider and a temporary state directory. They exercise one admitted managed start across two guard instances (A14), and a reopened guard that blocks another start after a lost reply until the adapter verifies absence (A16–A18, partial). An unreadable reservation also blocks another start. No launcher or weights are loaded.
+All 19 guard tests passed on Python `3.13.13`. They use synthetic revisions derived from [the catalog fixture](tests/fixtures/owner-catalog-v1.json), a temporary journal, and two controlled provider bindings. The crash test exits a test-owned child and uses a file to represent surviving provider inventory. It does not launch a real provider, allocate model weights or measure memory pressure.
 
-The guard needs one private, persistent, local state directory shared by all controller instances on a host. Do not remove the lock or reservation to clear a conflict. An adapter may report absence only when it has verified that the recorded operation has no remaining allocation or pending work. Reconciliation does not stop or adopt processes, or replay a request.
+Fixture SHA-256: `test_runtime_guard.py` is `be6739c42171ae4d5470eb53840e69a562580fb2d0cfd0ae7e5b5881febf5cdf`; `owner-catalog-v1.json` is `27e93fa8c4a3fd2146e649c4b1ca8e2125311c977a2c9ab63295dd40735c9bfb`.
 
-The CLI and inference routes do not use this guard yet. Generation, cancellation, stop/switch, attached ownership modes and native provider recovery are not covered by this slice.
+| Acceptance IDs | Expected and observed in the fixture tests |
+|---|---|
+| `A06/A07` | Cancellation during cold load and streaming stops output. An unconfirmed cancellation stays reserved. Oversized rendered context and output caps are rejected before generation. |
+| `A10/A11/A12` | Managed, attached and delegated operations change only what their mode allows. Unrelated allocations survive stop, detach and stale-identity recovery. |
+| `A14/A15` | Cross-provider owner and inference starts share one reservation. Preload and restart cannot replace a different pin. A second stream to the same pin receives `resource_conflict`. |
+| `A16/A17` | A false-success unload and a release timeout both block replacement. Partial output is not replayed after a generation timeout. |
+| `A18/A19` | A controller exit, lost reply, stale identity or unreadable journal keeps capacity blocked until verified safe. Simulated uncertain headroom blocks start and generation without altering external allocations. |
+
+These are fixture results. Native adapters must verify real identities, deadlines, cancellation and release. Deployment must keep raw backend endpoints private and bind the authenticated owner and inference routes to this guard. [#28](https://github.com/dragoscirjan/nixos-config/issues/28) covers integrated validation.
 
 ## Provider integration contract: documented, not live-qualified
 
@@ -98,7 +128,7 @@ The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llama
 | A03 / A06 | Custom fixture boundary, unsupported pass-through, and provider-side cancellation for the two tested native tuples. | Production adapter protocol/feature coverage and other runtimes are not established. |
 | A10 | Owned fixture lifecycle plus unrelated sentinel preservation. | Real-provider worker ownership and independent memory-release evidence. |
 | A11 / A12 | Provider contracts, HTTP-double tests and one native cold/exclusive load/release observation per provider. | Shared or concurrent ownership and the full attached/delegated-mode contract; inventory snapshots alone are insufficient. |
-| A14 / A15 / A16 / A18 | Concurrent starts and streams, fixture switching and recovery, and controlled failures that block native-backed replacement. | Authoritative cross-provider admission and automatic reconciliation remain later implementation work. |
+| A14 / A15 / A16 / A18 | Concurrent starts and streams, fixture switching and recovery, and controlled failures that block native-backed replacement. | T05 has guard-level fixture coverage above. Native adapter and integrated validation remain open. |
 | A21 / A23 | Candidate permission checks, pinned release provenance, and active engine/runner identities for the native observations. | The owner accepted the bounded scope. The production permission matrix and complete artifact provenance remain open. |
 
 No global acceptance check or C1/C2 tuple is marked passed by these partial contributions. Final quality, memory, long-context, performance and native Mac qualification remain open.
