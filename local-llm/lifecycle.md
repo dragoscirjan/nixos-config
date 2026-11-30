@@ -65,7 +65,7 @@ For [#20](https://github.com/dragoscirjan/nixos-config/issues/20), use one autho
 
 Provision one private persistent directory on a local filesystem, owned by the controller user with no group or other access. All controller instances on the host must share this directory. Do not move it or remove the lock or reservation to clear a conflict. Retain the exact old profile pins and bindings in the catalog while reservations can still reference them.
 
-- **Owner commands:** Pass the guard to the trusted [owner dispatcher](owner-cli.md). Use `startup` for recovery and optional preload, and `restart` for the same selected reservation. Do not enable launcher autoload, direct restart or raw management as a parallel path.
+- **Owner commands:** Pass the guard to the trusted [owner dispatcher](owner-cli.md) for `start`, `switch` and `stop`. From trusted controller code, call `RuntimeGuard.startup()` directly for recovery and optional preload, and `RuntimeGuard.restart()` directly to restart an existing reservation at the selected pin. Neither is a dispatcher command. Do not enable launcher autoload, direct launcher restart or raw management as a parallel path.
 - **Inference:** Give the inference route only `generate`, not owner operations or raw provider access. Pass a cancellation signal, close the stream on disconnect, and bound downstream writes to the request deadline. Cold starts are off by default. If enabled by trusted host setup, they only load into an empty slot; inference never switches another reservation.
 - **Busy host:** The guard does not queue. A concurrent operation or a different resident pin gets `resource_conflict`. A switch requested during a live stream gets the same error: finish or cancel the stream before retrying. After interruption, an explicit stop or switch can cancel only the recorded work, and cannot proceed without proof that the work ended.
 
@@ -91,17 +91,17 @@ From the repository root, run:
 python3.13 -B -m unittest discover -s local-llm/tests -p test_runtime_guard.py
 ```
 
-All 19 guard tests passed on Python `3.13.13`. They use synthetic revisions derived from [the catalog fixture](tests/fixtures/owner-catalog-v1.json), a temporary journal, and two controlled provider bindings. The crash test exits a test-owned child and uses a file to represent surviving provider inventory. It does not launch a real provider, allocate model weights or measure memory pressure.
+All 22 guard tests passed on Python `3.13.13`. They use synthetic revisions derived from [the catalog fixture](tests/fixtures/owner-catalog-v1.json), a temporary journal, and two controlled provider bindings. The crash test exits a test-owned child and uses a file to represent surviving provider inventory. It does not launch a real provider, allocate model weights or measure memory pressure.
 
-Fixture SHA-256: `test_runtime_guard.py` is `be6739c42171ae4d5470eb53840e69a562580fb2d0cfd0ae7e5b5881febf5cdf`; `owner-catalog-v1.json` is `27e93fa8c4a3fd2146e649c4b1ca8e2125311c977a2c9ab63295dd40735c9bfb`.
+Fixture SHA-256: `test_runtime_guard.py` is `6b43cd1d1ea04fbd66f9be06ee5a51ceabade72d066dc2fbd991c34650b9d5b5`; `owner-catalog-v1.json` is `27e93fa8c4a3fd2146e649c4b1ca8e2125311c977a2c9ab63295dd40735c9bfb`.
 
 | Acceptance IDs | Expected and observed in the fixture tests |
 |---|---|
-| `A06/A07` | Cancellation during cold load and streaming stops output. An unconfirmed cancellation stays reserved. Oversized rendered context and output caps are rejected before generation. |
+| `A06/A07` | Cancellation during cold load, streaming and final idle verification stops output. A lost cancel reply does not bypass idle verification, and unconfirmed cancellation stays reserved. Oversized rendered context and output caps are rejected before generation. |
 | `A10/A11/A12` | Managed, attached and delegated operations change only what their mode allows. Unrelated allocations survive stop, detach and stale-identity recovery. |
 | `A14/A15` | Cross-provider owner and inference starts share one reservation. Preload and restart cannot replace a different pin. A second stream to the same pin receives `resource_conflict`. |
 | `A16/A17` | A false-success unload and a release timeout both block replacement. Partial output is not replayed after a generation timeout. |
-| `A18/A19` | A controller exit, lost reply, stale identity or unreadable journal keeps capacity blocked until verified safe. Simulated uncertain headroom blocks start and generation without altering external allocations. |
+| `A18/A19` | A controller exit, lost reply after dispatch, stale identity or unreadable journal keeps capacity blocked until verified safe. If the startup deadline expires before dispatch, the unused reservation is cleared. Simulated uncertain headroom blocks start and generation without altering external allocations. |
 
 These are fixture results. Native adapters must verify real identities, deadlines, cancellation and release. Deployment must keep raw backend endpoints private and bind the authenticated owner and inference routes to this guard. [#28](https://github.com/dragoscirjan/nixos-config/issues/28) covers integrated validation.
 

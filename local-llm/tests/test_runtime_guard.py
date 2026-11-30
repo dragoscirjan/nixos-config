@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from owner_fixture import catalog_fixture, seal
 
@@ -35,9 +36,13 @@ class ControlledProvider:
         self.release_effective = True
         self.release_timeout = False
         self.stream_timeout = False
+        self.generation_calls = 0
+        self.leave_generation_at_eof = False
+        self.on_final_idle: Callable[[], None] | None = None
         self.external: Allocation | None = None
         self.active_generation: str | None = None
         self.cancel_effective = True
+        self.lose_cancel_reply = False
         self.headroom: bool | None = True
 
     def can_admit(self, profile: Profile, deadline: float) -> bool:
@@ -124,12 +129,19 @@ class ControlledProvider:
         cancelled: Callable[[], bool],
         deadline: float,
     ) -> Generator[bytes, None, None]:
+        self.generation_calls += 1
+        return self._frames(generation_id, request.max_output_tokens)
+
+    def _frames(
+        self, generation_id: str, max_output_tokens: int
+    ) -> Generator[bytes, None, None]:
         self.active_generation = generation_id
-        for output in (b"one", b"two")[: request.max_output_tokens]:
+        for output in (b"one", b"two")[:max_output_tokens]:
             yield output
             if self.stream_timeout:
                 raise TimeoutError
-        self.active_generation = None
+        if not self.leave_generation_at_eof:
+            self.active_generation = None
 
     def confirm_idle(
         self,
@@ -139,6 +151,9 @@ class ControlledProvider:
         generation_id: str | None,
         deadline: float,
     ) -> bool:
+        if generation_id is not None and self.on_final_idle is not None:
+            callback, self.on_final_idle = self.on_final_idle, None
+            callback()
         return self.active_generation is None and Allocation(profile.pin, handle) in (
             self.resident,
             self.external,
@@ -149,6 +164,8 @@ class ControlledProvider:
     ) -> None:
         if self.cancel_effective and self.active_generation == generation_id:
             self.active_generation = None
+            if self.lose_cancel_reply:
+                raise InterruptedError
 
     def confirm_absent(
         self, profile: Profile, operation_id: str, handle: str | None, deadline: float
@@ -283,7 +300,9 @@ class RuntimeGuardTests(unittest.TestCase):
 
             provider.resident = None  # The fixture reports an external release.
             provider.verified_absence = True
-            reopened.reconcile()
+            with self.assertRaises(OwnerError) as invalid_preload:
+                reopened.startup("removed-alias")
+            self.assertEqual(invalid_preload.exception.code, "unknown_profile")
             provider.lose_start_reply = False
             self.assertEqual(reopened.start(second_pin).profile_pin, second_pin)
 
@@ -424,6 +443,49 @@ class RuntimeGuardTests(unittest.TestCase):
                 stream.close()
             self.assertEqual(list(guard.generate(pin, request)), [b"one", b"two"])
 
+    def test_lost_cancel_reply_does_not_block_verified_idle_allocation(self):
+        catalog, pin, _ = certified_catalog()
+        provider = ControlledProvider()
+        provider.finish.set()
+        provider.lose_cancel_reply = True
+        adapters = {("fixture-provider", "fixture-resource"): provider}
+        with TemporaryDirectory() as directory:
+            guard = RuntimeGuard(Path(directory), catalog, adapters)
+            guard.start(pin)
+            request = GenerationRequest(b"fixture", 2)
+            stream = guard.generate(pin, request)
+            try:
+                self.assertEqual(next(stream), b"one")
+            finally:
+                stream.close()
+            self.assertIsNone(provider.active_generation)
+            self.assertEqual(list(guard.generate(pin, request)), [b"one", b"two"])
+
+    def test_cancel_during_final_idle_verification_stops_recorded_generation(self):
+        catalog, pin, _ = certified_catalog()
+        provider = ControlledProvider()
+        provider.finish.set()
+        cancelled = threading.Event()
+        provider.leave_generation_at_eof = True
+        provider.on_final_idle = cancelled.set
+        adapters = {("fixture-provider", "fixture-resource"): provider}
+        with TemporaryDirectory() as directory:
+            guard = RuntimeGuard(Path(directory), catalog, adapters)
+            guard.start(pin)
+            request = GenerationRequest(b"fixture", 2)
+            stream = guard.generate(pin, request, cancelled=cancelled.is_set)
+            try:
+                self.assertEqual(next(stream), b"one")
+                self.assertEqual(next(stream), b"two")
+                with self.assertRaises(OwnerError) as stopped:
+                    next(stream)
+                self.assertEqual(stopped.exception.code, "cancelled")
+            finally:
+                stream.close()
+            self.assertIsNone(provider.active_generation)
+            provider.leave_generation_at_eof = False
+            self.assertEqual(list(guard.generate(pin, request)), [b"one", b"two"])
+
     def test_partial_stream_timeout_is_not_replayed(self):
         catalog, pin, _ = certified_catalog()
         provider = ControlledProvider()
@@ -440,7 +502,7 @@ class RuntimeGuardTests(unittest.TestCase):
                 with self.assertRaises(OwnerError) as timeout:
                     next(stream)
                 self.assertEqual(timeout.exception.code, "deadline_exceeded")
-                self.assertEqual(list(stream), [])
+                self.assertEqual(provider.generation_calls, 1)
                 self.assertIsNone(provider.active_generation)
             finally:
                 stream.close()
@@ -568,6 +630,31 @@ class RuntimeGuardTests(unittest.TestCase):
             self.assertEqual(provider.resident, original)
             self.assertEqual(provider.external, external)
 
+    def test_deadline_before_dispatch_does_not_leave_an_unstarted_reservation(self):
+        catalog, pin, _ = certified_catalog()
+        provider = ControlledProvider()
+        provider.finish.set()
+        adapters = {("fixture-provider", "fixture-resource"): provider}
+        clock = 0.0
+        sync = os.fsync
+
+        def sync_after_deadline(fd: int) -> None:
+            nonlocal clock
+            sync(fd)
+            clock = 100.0
+
+        with TemporaryDirectory() as directory:
+            guard = RuntimeGuard(Path(directory), catalog, adapters)
+            with (
+                patch("owner.runtime.monotonic", new=lambda: clock),
+                patch("owner.runtime.os.fsync", new=sync_after_deadline),
+            ):
+                with self.assertRaises(OwnerError) as timeout:
+                    guard.start(pin)
+            self.assertEqual(timeout.exception.code, "deadline_exceeded")
+            self.assertFalse(provider.entered.is_set())
+            self.assertEqual(guard.start(pin).profile_pin, pin)
+
     def test_inference_cold_start_propagates_cancellation_during_load(self):
         catalog, pin, _ = certified_catalog()
         provider = ControlledProvider()
@@ -598,6 +685,10 @@ class RuntimeGuardTests(unittest.TestCase):
         adapters = {("fixture-provider", "fixture-resource"): provider}
         with TemporaryDirectory() as directory:
             admin = RuntimeGuard(Path(directory), catalog, adapters)
+            with self.assertRaises(OwnerError) as empty:
+                admin.restart(pin)
+            self.assertEqual(empty.exception.code, "not_ready")
+            self.assertIsNone(provider.resident)
             original = admin.startup(pin)
             reopened = RuntimeGuard(Path(directory), catalog, adapters)
             self.assertEqual(reopened.startup(pin), original)

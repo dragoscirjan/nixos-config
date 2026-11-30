@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Callable, Generator, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
@@ -345,9 +345,9 @@ class RuntimeGuard:
 
     def startup(self, preload: str | None = None) -> Allocation | None:
         """Reconcile before optional startup preload; never replace a resident model."""
-        profile = self._launchable(preload) if preload is not None else None
         with self._exclusive():
             current = self._reconcile(self._read())
+            profile = self._launchable(preload) if preload is not None else None
             if current is None:
                 return (
                     self._start(profile, self._adapter_for(profile))
@@ -373,6 +373,10 @@ class RuntimeGuard:
         adapter = self._adapter_for(profile)
         with self._exclusive():
             current = self._read()
+            if restart and current is None:
+                raise OwnerError(
+                    "not_ready", "There is no recorded reservation to restart."
+                )
             if current is not None:
                 same_pin = current.profile.pin == profile.pin
                 if restart and not same_pin:
@@ -500,6 +504,10 @@ class RuntimeGuard:
                         "backend_failure", "Invalid provider output frame."
                     )
                 yield chunk
+            idle = self._idle(active, adapter, deadline)
+            _check_cancelled(cancelled)
+            if not idle:
+                raise _busy()
         except BaseException as failure:
             # GeneratorExit and interruptions must clean up just like provider errors.
             confirmed = self._cancel(active, adapter, stream)
@@ -511,8 +519,6 @@ class RuntimeGuard:
                     ) from None
                 _check_cancelled(cancelled)
             raise
-        if not self._idle(active, adapter, deadline):
-            raise _busy()
         self._mark_idle(active)
 
     def _cancel(
@@ -523,11 +529,12 @@ class RuntimeGuard:
     ) -> bool:
         deadline = monotonic() + active.profile.release_ms / 1000
         try:
-            try:
+            # The cancel reply is not proof either way. Check the allocation
+            # independently if the stream closes and the cleanup budget remains.
+            with suppress(OwnerError):
                 self._signal_cancel(active, adapter, deadline)
-            finally:
-                if stream is not None:
-                    stream.close()
+            if stream is not None:
+                stream.close()
             if not self._idle(active, adapter, deadline):
                 return False
             self._mark_idle(active)
@@ -623,24 +630,28 @@ class RuntimeGuard:
         # Persist intent before touching the provider. A lost reply leaves a reservation.
         intent = _Reservation(profile, uuid4().hex, "starting")
         self._record(intent)
-        try:
+        dispatched = False
+
+        def dispatch(end: float) -> Allocation:
+            nonlocal dispatched
             _check_cancelled(cancelled)
+            dispatched = True
             if profile.ownership == "attached-provider":
-                allocation = _provider_call(
-                    lambda end: adapter.attach(profile, end), deadline
-                )
-            else:
-                prepare = (
-                    adapter.load_model
-                    if profile.ownership == "managed-model"
-                    else adapter.start
-                )
-                allocation = _provider_call(
-                    lambda end: prepare(profile, intent.operation_id, cancelled, end),
-                    deadline,
-                )
+                return adapter.attach(profile, end)
+            prepare = (
+                adapter.load_model
+                if profile.ownership == "managed-model"
+                else adapter.start
+            )
+            return prepare(profile, intent.operation_id, cancelled, end)
+
+        try:
+            allocation = _provider_call(dispatch, deadline)
         except OwnerError:
-            if cancelled():
+            if not dispatched:
+                # No adapter call began, so there is no provider work to verify.
+                self._clear()
+            elif cancelled():
                 try:
                     self._reconcile(intent)
                 except (OwnerError, OSError):
@@ -648,7 +659,7 @@ class RuntimeGuard:
                         "cancelled",
                         "Cancellation requested; load release is unverified.",
                     ) from None
-                _check_cancelled(cancelled)
+            _check_cancelled(cancelled)
             raise
         if (
             not isinstance(allocation, Allocation)
