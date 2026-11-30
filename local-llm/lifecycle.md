@@ -1,6 +1,6 @@
 # Qualify the launcher and lifecycle boundary
 
-**Status: #18 implementation in progress; framework decision D07 and final Mac M5 qualification remain pending.** The owner combined [#17](https://github.com/dragoscirjan/nixos-config/issues/17) and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in the existing branch and [PR #33](https://github.com/dragoscirjan/nixos-config/pull/33). This does not authorize merging the PR, installing more providers or downloading more models.
+**Status: D07 conditionally approved the launcher boundary for #18. Production and model qualification remain open.** The owner combined [#17](https://github.com/dragoscirjan/nixos-config/issues/17) and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in the existing branch and [PR #33](https://github.com/dragoscirjan/nixos-config/pull/33). This does not authorize merging the PR, installing more providers or downloading more models.
 
 The implementation adds an isolated, weightless native `llamactl` probe, public-CLI acceptance tests and prepared [Mac provider probes](provider-qualification.md). New code follows the owner-approved TDD and coding-with-rules policy. It does not implement the production controller or certify an adapter/model tuple. The separate [Linux Gemma smoke](qualification.md#observed-linux-functional-smoke-test) confirms one short direct-server reply; it is not a launcher-managed model test.
 
@@ -12,7 +12,7 @@ From the repository root, use the already available qualification Python:
 python3 -B -m unittest discover -s local-llm/tests -p 'test_*.py'
 ```
 
-Expected result: 34 passing tests: the original 16 fixture/isolation regressions and 18 provider-CLI contract cases. They cover readiness, unsupported errors, malformed input, cleanup capabilities, path containment, response formats, secret/environment isolation and uncertain recovery; provider cases add inventory/load/retention/unload, wrong identity, pre-existing allocations, credentials and redirects. They use first-party loopback HTTP doubles, not `llamactl`, user providers or weights. `-B` avoids writing bytecode into the checkout.
+The fixture and provider CLI tests cover readiness, unsupported errors, isolation, cleanup, and ownership. Provider cases also cover stream disconnect, deferred unload, and replacement allowed only after verified release. They use first-party loopback HTTP doubles, not `llamactl`, user providers or weights. `-B` avoids writing bytecode into the checkout.
 
 ## Run the native launcher probe
 
@@ -63,7 +63,7 @@ For [#20](https://github.com/dragoscirjan/nixos-config/issues/20), use one autho
 
 ## Provider integration contract: documented, not live-qualified
 
-The following native API facts were reviewed on 29 November 2026. The public pages are moving documentation, not installed-release certification. The owner then used the [provider procedure](provider-qualification.md) to confirm one exclusive load/release observation per provider on the Mac; see the [results](evidence/mac-m5-launcher-and-provider.md). Refused or stale release remains covered by HTTP-double tests only. An `unconfirmed` result retains verified ownership metadata and never authorizes a replacement.
+The following native API facts were reviewed on 29 November 2026. The public pages are moving documentation, not installed-release certification. The owner then used the [provider procedure](provider-qualification.md) to confirm one exclusive load/release observation per provider on the Mac; see the [results](evidence/mac-m5-launcher-and-provider.md). The follow-up also observed native generation stop before unload and used controlled faults to verify that a real resident allocation with an `unconfirmed` release blocks replacement. No spontaneous provider failure or shared allocation is certified.
 
 | Provider | Required boundary |
 |---|---|
@@ -75,19 +75,17 @@ The following native API facts were reviewed on 29 November 2026. The public pag
 
 The adapters must not download/pull a missing model, change quantization/context/expert settings or select another provider to hide failure. Source-level protocol support is not translation or real-provider capability evidence. Native local-only configuration, model identity, cancellation and resource accounting still need their exact provider tests.
 
-## D07 architecture recommendation, pending owner decision
+## D07 decision and limits
 
-The formal [D07 ADR](adr-0001-launcher-boundary.md) is **Proposed**, with explicit go/no-go criteria and an unfilled owner decision record. Continue evaluating the existing `llamactl` custom-backend/process-routing boundary. Do not build a replacement numerical engine or stack llamactl, llama-swap and LiteLLM without a demonstrated requirement.
-
-The Linux proof supports that candidate's basic managed-process and routing feasibility. It also demonstrates why a small explicit adapter boundary and authoritative admission/reconciliation remain necessary. **No final framework is selected by this PR evidence.** D07 needs owner review of the remaining real-provider and Mac findings; the production CLI/profile implementation must not claim those capabilities early.
+The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llamactl` for launching and routing owned backends, tested exclusive provider management only, and no ownership of shared or ambiguous allocations. The Linux and Mac observations show why explicit provider adapters and authoritative admission/reconciliation are still necessary before production. Do not stack launchers or build a replacement numerical engine without a demonstrated requirement.
 
 | Check contribution | Evidence now | Still required |
 |---|---|---|
-| A03 / A06 | Custom fixture boundary, unsupported pass-through, downstream disconnect. | Real adapter protocols, features and numerical cancellation. |
+| A03 / A06 | Custom fixture boundary, unsupported pass-through, and provider-side cancellation for the two tested native tuples. | Production adapter protocol/feature coverage and other runtimes are not established. |
 | A10 | Owned fixture lifecycle plus unrelated sentinel preservation. | Real-provider worker ownership and independent memory-release evidence. |
 | A11 / A12 | Provider contracts, HTTP-double tests and one native cold/exclusive load/release observation per provider. | Shared or concurrent ownership and the full attached/delegated-mode contract; inventory snapshots alone are insufficient. |
-| A14 / A15 / A16 / A18 | Concurrent admin/inference starts, concurrent streams, idle/busy switch, startup/backend restart and restart-with-orphan observations. | Native failed-release/switch proof; authoritative cross-provider admission and automatic reconciliation remain later implementation work. |
-| A21 / A23 | Native candidate permission checks, pinned release provenance and partial Mac/provider version evidence. | Complete protected-operation matrix, exact engine/runner and model provenance, and owner D07 decision. |
+| A14 / A15 / A16 / A18 | Concurrent starts and streams, fixture switching and recovery, and controlled failures that block native-backed replacement. | Authoritative cross-provider admission and automatic reconciliation remain later implementation work. |
+| A21 / A23 | Candidate permission checks, pinned release provenance, and active engine/runner identities for the native observations. | The owner accepted the bounded scope. The production permission matrix and complete artifact provenance remain open. |
 
 No global acceptance check or C1/C2 tuple is marked passed by these partial contributions. Final quality, memory, long-context, performance and native Mac qualification remain open.
 

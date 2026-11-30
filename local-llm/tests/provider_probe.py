@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -14,8 +16,27 @@ import urllib.parse
 import urllib.request
 
 
+STREAM_PROMPT = "Count from 1 to 300, writing each number on its own line."
+
+
 class ProbeFailure(RuntimeError):
     pass
+
+
+def observe_disconnect(disconnect, report):
+    disconnect()
+    report["cancellation"] = {
+        "clientDisconnected": True,
+        "clientDisconnectedAt": datetime.now(UTC).isoformat(),
+        "providerStopped": "not-observed",
+    }
+    # Leave a window to distinguish provider cancellation from a later unload.
+    threading.Event().wait(2)
+
+
+def record_release_request(report):
+    if "cancellation" in report:
+        report["cancellation"]["releaseRequestedAt"] = datetime.now(UTC).isoformat()
 
 
 @contextmanager
@@ -41,7 +62,7 @@ def observation_deadline(seconds):
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, new_url):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
@@ -67,7 +88,8 @@ class Transport:
             urllib.request.ProxyHandler({}), NoRedirects()
         )
 
-    def request(self, path, body=None):
+    @contextmanager
+    def open(self, path, body=None):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ProbeFailure(
@@ -83,21 +105,58 @@ class Transport:
         )
         try:
             with self.opener.open(request, timeout=remaining) as response:
-                raw = response.read(1024 * 1024 + 1)
+                yield response
+        except urllib.error.HTTPError as error:
+            raise ProbeFailure(
+                f"provider rejected an operation: HTTP {error.code}"
+            ) from error
+        except (OSError, HTTPException, ValueError) as error:
+            raise ProbeFailure(
+                "provider operation failed; inspect the provider before retrying"
+            ) from error
+
+    def request(self, path, body=None):
+        with self.open(path, body) as response:
+            raw = response.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
                 raise ProbeFailure("provider response exceeds the observation limit")
             result = json.loads(raw)
             if not isinstance(result, dict):
                 raise ProbeFailure("provider returned an unexpected response envelope")
             return result
-        except urllib.error.HTTPError as error:
-            raise ProbeFailure(
-                f"provider rejected an operation: HTTP {error.code}"
-            ) from error
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
-            raise ProbeFailure(
-                "provider operation failed; inspect the provider before retrying"
-            ) from error
+
+    def disconnect_after_output(self, path, body, *, sse=False):
+        with self.open(path, body) as response:
+            for _ in range(64):
+                line = response.readline(16 * 1024 + 1)
+                if not line or len(line) > 16 * 1024:
+                    break
+                if sse:
+                    if not line.startswith(b"data:"):
+                        continue
+                    line = line.removeprefix(b"data:").strip()
+                    if line == b"[DONE]":
+                        break
+                    event = json.loads(line)
+                    choices = event.get("choices") if isinstance(event, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0]
+                    if (
+                        not isinstance(choice, dict)
+                        or choice.get("finish_reason") is not None
+                    ):
+                        break
+                    delta = choice.get("delta")
+                    output = delta.get("content") if isinstance(delta, dict) else None
+                else:
+                    event = json.loads(line)
+                    if not isinstance(event, dict) or event.get("done") is not False:
+                        break
+                    output = event.get("response")
+                if isinstance(output, str) and output:
+                    return
+        raise ProbeFailure("no non-final output observed before disconnect")
 
 
 def inventory_entries(payload, fields):
@@ -143,6 +202,18 @@ class LMStudio:
             },
         )
 
+    def cancel_stream(self, handle):
+        self.transport.disconnect_after_output(
+            "/v1/chat/completions",
+            {
+                "model": handle,
+                "messages": [{"role": "user", "content": STREAM_PROMPT}],
+                "stream": True,
+                "max_tokens": 256,
+            },
+            sse=True,
+        )
+
     def unload(self, handle):
         self.transport.request("/api/v1/models/unload", {"instance_id": handle})
 
@@ -173,13 +244,25 @@ class Ollama:
             },
         )
 
+    def cancel_stream(self, model):
+        self.transport.disconnect_after_output(
+            "/api/generate",
+            {
+                "model": model,
+                "prompt": STREAM_PROMPT,
+                "stream": True,
+                "keep_alive": "60s",
+                "options": {"num_ctx": 512, "num_predict": 256},
+            },
+        )
+
     def unload(self, model):
         self.transport.request(
             "/api/generate", {"model": model, "stream": False, "keep_alive": 0}
         )
 
 
-def observe_ollama(client, model, digest, report):
+def observe_ollama(client, model, digest, report, cancel_stream=False):
     entry = next(
         (item for item in client.installed() if item.get("name") == model), None
     )
@@ -214,11 +297,27 @@ def observe_ollama(client, model, digest, report):
         "contextLength": loaded[0].get("context_length"),
         "providerReportedVramBytes": loaded[0].get("size_vram"),
     }
-    client.unload(model)
-    pause = threading.Event()
-    while any(item.get("digest") == digest for item in client.inventory()):
-        pause.wait(0.05)
-    report["releaseState"] = "confirmed"
+    try:
+        if cancel_stream:
+            if loaded[0].get("context_length") != 512:
+                raise ProbeFailure(
+                    "effective Ollama context differs from the requested limit"
+                )
+            observe_disconnect(lambda: client.cancel_stream(model), report)
+    finally:
+        if cancel_stream and not any(
+            item["name"] == model and item["digest"] == digest
+            for item in client.inventory()
+        ):
+            raise ProbeFailure(
+                "model identity changed; no name-only unload was attempted"
+            )
+        record_release_request(report)
+        client.unload(model)
+        pause = threading.Event()
+        while any(item.get("digest") == digest for item in client.inventory()):
+            pause.wait(0.05)
+        report["releaseState"] = "confirmed"
     return {
         "observedDigest": digest,
         "retentionSecondsRequested": 60,
@@ -233,7 +332,7 @@ def instance_ids(models):
     }
 
 
-def observe_lmstudio(client, model, report):
+def observe_lmstudio(client, model, report, cancel_stream=False):
     before = client.inventory()
     if not any(entry.get("key") == model for entry in before):
         raise ProbeFailure(
@@ -260,13 +359,23 @@ def observe_lmstudio(client, model, report):
     config = loaded.get("load_config")
     context = config.get("context_length") if isinstance(config, dict) else None
     report["effectiveContextTokens"] = context if type(context) is int else None
-    client.unload(handle)
-    pause = threading.Event()
-    while handle in instance_ids(client.inventory()):
-        # Each observation uses the same overall deadline; a 200 unload response
-        # is not permission to declare memory free while the allocation remains.
-        pause.wait(0.05)
-    report["releaseState"] = "confirmed"
+    try:
+        if cancel_stream and report["effectiveContextTokens"] == 512:
+            observe_disconnect(lambda: client.cancel_stream(handle), report)
+    finally:
+        if cancel_stream and handle not in instance_ids(
+            entry for entry in client.inventory() if entry["key"] == model
+        ):
+            raise ProbeFailure(
+                "instance identity changed; no ambiguous unload was attempted"
+            )
+        record_release_request(report)
+        client.unload(handle)
+        pause = threading.Event()
+        while handle in instance_ids(client.inventory()):
+            # A successful unload response is not proof of release.
+            pause.wait(0.05)
+        report["releaseState"] = "confirmed"
     if report["effectiveContextTokens"] != 512:
         raise ProbeFailure(
             "effective LM Studio context is unqualified or differs from the requested limit"
@@ -297,6 +406,14 @@ def read_token(path):
         raise ProbeFailure("credential reference is unavailable or invalid") from error
 
 
+def observe_target(transport, provider, model, digest, report, cancel_stream=False):
+    if provider == "lmstudio":
+        result = observe_lmstudio(LMStudio(transport), model, report, cancel_stream)
+    else:
+        result = observe_ollama(Ollama(transport), model, digest, report, cancel_stream)
+    report.update(result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["lmstudio", "ollama"], required=True)
@@ -306,7 +423,18 @@ def main():
     parser.add_argument("--exclusive-test-window", action="store_true")
     parser.add_argument("--timeout-seconds", type=float, default=120)
     parser.add_argument("--expected-digest")
+    parser.add_argument(
+        "--replacement-model", help="observe a second model after verified release"
+    )
+    parser.add_argument(
+        "--replacement-digest", help="approved digest for an Ollama replacement"
+    )
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument(
+        "--cancel-stream",
+        action="store_true",
+        help="close a bounded stream after output",
+    )
     parser.add_argument(
         "--local-only-provider",
         action="store_true",
@@ -323,6 +451,20 @@ def main():
         parser.error(
             "Ollama requires an approved digest and --local-only-provider confirmation"
         )
+    if args.cancel_stream and args.replacement_model:
+        parser.error("cancellation and replacement require separate observations")
+    if args.replacement_model == args.model:
+        parser.error("replacement must name a different installed model")
+    if args.replacement_digest and (
+        args.provider != "ollama" or not args.replacement_model
+    ):
+        parser.error("--replacement-digest requires an Ollama replacement model")
+    if (
+        args.replacement_model
+        and args.provider == "ollama"
+        and not args.replacement_digest
+    ):
+        parser.error("an Ollama replacement requires an approved digest")
     report = {
         "kind": "provider-api-observation",
         "provider": args.provider,
@@ -331,18 +473,34 @@ def main():
         "model": args.model,
         "releaseState": "not-loaded",
     }
+    replacement = None
+    if args.replacement_model:
+        replacement = {"model": args.replacement_model, "releaseState": "not-loaded"}
+        report["replacement"] = replacement
     try:
         with observation_deadline(args.timeout_seconds):
             transport = Transport(
                 args.url, args.timeout_seconds, read_token(args.token_file)
             )
-            if args.provider == "lmstudio":
-                report.update(observe_lmstudio(LMStudio(transport), args.model, report))
-            else:
-                report.update(
-                    observe_ollama(
-                        Ollama(transport), args.model, args.expected_digest, report
+            observe_target(
+                transport,
+                args.provider,
+                args.model,
+                args.expected_digest,
+                report,
+                args.cancel_stream,
+            )
+            if replacement is not None:
+                if report["releaseState"] != "confirmed":
+                    raise ProbeFailure(
+                        "prior release not confirmed; replacement blocked"
                     )
+                observe_target(
+                    transport,
+                    args.provider,
+                    args.replacement_model,
+                    args.replacement_digest,
+                    replacement,
                 )
             report["status"] = "api-observation-passed-native-qualification-pending"
     except (ProbeFailure, KeyError, TypeError) as error:

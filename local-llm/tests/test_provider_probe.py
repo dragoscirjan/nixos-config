@@ -1,5 +1,6 @@
 """Provider qualification contract tests over real loopback HTTP, without models."""
 
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,8 +13,34 @@ import unittest
 import urllib.request
 
 
+class ProviderServer(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), ProviderHandler)
+        self.loaded: list[dict[str, str | int]] = []
+        self.loaded_key = "fixture/model"
+        self.loads = self.unloads = 0
+        self.release_delay = self.pending_release = 0
+        self.refuse_release = False
+        self.auth_token: str | None = None
+        self.redirect_inventory = False
+        self.redirect_hits = 0
+        self.wrong_model_after_load = False
+        self.installed_digest = "0123456789abcdef" * 4
+        self.malformed_inventory = False
+        self.actual_context = 512
+        self.slow_inventory = False
+        self.stream_disconnected = threading.Event()
+
+
 class ProviderHandler(BaseHTTPRequestHandler):
-    def log_message(self, *_args):
+    @property
+    def fixture(self):
+        server = self.server
+        if not isinstance(server, ProviderServer):
+            raise TypeError("fixture handler requires a ProviderServer")
+        return server
+
+    def log_message(self, format, *args):
         pass
 
     def reply(self, status, body):
@@ -24,14 +51,27 @@ class ProviderHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def stream_until_disconnect(self, media_type, chunk):
+        self.send_response(200)
+        self.send_header("Content-Type", media_type)
+        self.end_headers()
+        self.wfile.write(chunk)
+        self.wfile.flush()
+        self.connection.settimeout(2)
+        try:
+            if self.connection.recv(1) == b"":
+                self.fixture.stream_disconnected.set()
+        except (ConnectionResetError, TimeoutError):
+            pass
+
     def do_GET(self):
         if (
-            self.server.auth_token
-            and self.headers.get("Authorization") != "Bearer " + self.server.auth_token
+            self.fixture.auth_token
+            and self.headers.get("Authorization") != "Bearer " + self.fixture.auth_token
         ):
             self.reply(401, {"error": "credential required"})
             return
-        if self.path == "/api/v1/models" and self.server.slow_inventory:
+        if self.path == "/api/v1/models" and self.fixture.slow_inventory:
             raw = b" " * 100 + b"{}"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -47,23 +87,23 @@ class ProviderHandler(BaseHTTPRequestHandler):
             return
         if (
             self.path in {"/api/v1/models", "/api/tags", "/api/ps"}
-            and self.server.malformed_inventory
+            and self.fixture.malformed_inventory
         ):
             self.reply(200, {"models": [None]})
             return
         if self.path == "/api/v1/models":
-            if self.server.redirect_inventory:
+            if self.fixture.redirect_inventory:
                 self.send_response(302)
                 self.send_header("Location", "/redirect-target")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            loaded = list(self.server.loaded)
-            if self.server.pending_release:
-                self.server.pending_release -= 1
-                if self.server.pending_release == 0:
-                    self.server.loaded = []
-            if self.server.wrong_model_after_load and loaded:
+            loaded = list(self.fixture.loaded)
+            if self.fixture.pending_release:
+                self.fixture.pending_release -= 1
+                if self.fixture.pending_release == 0:
+                    self.fixture.loaded = []
+            if self.fixture.wrong_model_after_load and loaded:
                 self.reply(
                     200,
                     {
@@ -76,15 +116,25 @@ class ProviderHandler(BaseHTTPRequestHandler):
             else:
                 self.reply(
                     200,
-                    {"models": [{"key": "fixture/model", "loaded_instances": loaded}]},
+                    {
+                        "models": [
+                            {
+                                "key": key,
+                                "loaded_instances": loaded
+                                if self.fixture.loaded_key == key
+                                else [],
+                            }
+                            for key in ("fixture/model", "fixture/replacement")
+                        ]
+                    },
                 )
         elif self.path == "/redirect-target":
-            self.server.redirect_hits += 1
+            self.fixture.redirect_hits += 1
             self.reply(
                 200, {"models": [{"key": "fixture/model", "loaded_instances": []}]}
             )
         elif self.path == "/test/redirect-count":
-            self.reply(200, {"count": self.server.redirect_hits})
+            self.reply(200, {"count": self.fixture.redirect_hits})
         elif self.path == "/api/tags":
             self.reply(
                 200,
@@ -92,22 +142,24 @@ class ProviderHandler(BaseHTTPRequestHandler):
                     "models": [
                         {
                             "name": "fixture/model",
-                            "digest": self.server.installed_digest,
+                            "digest": self.fixture.installed_digest,
                         }
                     ]
                 },
             )
         elif self.path == "/api/ps":
-            self.reply(200, {"models": list(self.server.loaded)})
+            self.reply(200, {"models": list(self.fixture.loaded)})
         elif self.path == "/api/version":
             self.reply(200, {"version": "fixture-version-not-native"})
+        elif self.path == "/test/stream-status":
+            self.reply(200, {"disconnected": self.fixture.stream_disconnected.wait(1)})
         elif self.path == "/test/status":
             self.reply(
                 200,
                 {
-                    "loads": self.server.loads,
-                    "unloads": self.server.unloads,
-                    "loaded": self.server.loaded,
+                    "loads": self.fixture.loads,
+                    "unloads": self.fixture.unloads,
+                    "loaded": self.fixture.loaded,
                 },
             )
         else:
@@ -115,43 +167,66 @@ class ProviderHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (
-            self.server.auth_token
-            and self.headers.get("Authorization") != "Bearer " + self.server.auth_token
+            self.fixture.auth_token
+            and self.headers.get("Authorization") != "Bearer " + self.fixture.auth_token
         ):
             self.reply(401, {"error": "credential required"})
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/api/v1/models/load" and body["model"] == "fixture/model":
-            self.server.loads += 1
-            self.server.loaded = [{"id": "owned-fixture"}]
+        if self.path == "/api/v1/models/load" and body["model"] in {
+            "fixture/model",
+            "fixture/replacement",
+        }:
+            self.fixture.loads += 1
+            self.fixture.loaded_key = body["model"]
+            self.fixture.loaded = [{"id": "owned-fixture"}]
             self.reply(
                 200,
                 {
                     "instance_id": "owned-fixture",
                     "status": "loaded",
-                    "load_config": {"context_length": self.server.actual_context},
+                    "load_config": {"context_length": self.fixture.actual_context},
                 },
             )
         elif (
             self.path == "/api/v1/models/unload"
             and body["instance_id"] == "owned-fixture"
         ):
-            self.server.unloads += 1
-            if self.server.refuse_release:
+            self.fixture.unloads += 1
+            if self.fixture.refuse_release:
                 self.reply(503, {"error": "simulated unload failure"})
                 return
-            self.server.pending_release = self.server.release_delay
-            if not self.server.pending_release:
-                self.server.loaded = []
+            self.fixture.pending_release = self.fixture.release_delay
+            if not self.fixture.pending_release:
+                self.fixture.loaded = []
             self.reply(200, {"instance_id": "owned-fixture"})
+        elif (
+            self.path == "/v1/chat/completions"
+            and body["model"] == "owned-fixture"
+            and body.get("stream") is True
+            and body.get("max_tokens") == 256
+        ):
+            self.stream_until_disconnect(
+                "text/event-stream",
+                b'data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
+                b'data: {"choices":[{"delta":{"content":"one"},"finish_reason":null}]}\n\n',
+            )
         elif self.path == "/api/generate" and body["model"] == "fixture/model":
+            if body.get("stream") and body.get("options") == {
+                "num_ctx": 512,
+                "num_predict": 256,
+            }:
+                self.stream_until_disconnect(
+                    "application/x-ndjson", b'{"response":"one","done":false}\n'
+                )
+                return
             if body["keep_alive"] == 0:
-                self.server.unloads += 1
-                self.server.loaded = []
+                self.fixture.unloads += 1
+                self.fixture.loaded = []
                 self.reply(200, {"done": True, "done_reason": "unload"})
             else:
-                self.server.loads += 1
-                self.server.loaded = [
+                self.fixture.loads += 1
+                self.fixture.loaded = [
                     {
                         "name": "fixture/model",
                         "digest": "0123456789abcdef" * 4,
@@ -167,19 +242,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
 
 class ProviderProbeTests(unittest.TestCase):
     def setUp(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), ProviderHandler)
-        self.server.loaded = []
-        self.server.loads = self.server.unloads = 0
-        self.server.release_delay = self.server.pending_release = 0
-        self.server.refuse_release = False
-        self.server.auth_token = None
-        self.server.redirect_inventory = False
-        self.server.redirect_hits = 0
-        self.server.wrong_model_after_load = False
-        self.server.installed_digest = "0123456789abcdef" * 4
-        self.server.malformed_inventory = False
-        self.server.actual_context = 512
-        self.server.slow_inventory = False
+        self.server = ProviderServer()
         self.thread = threading.Thread(
             target=self.server.serve_forever,
             kwargs={"poll_interval": 0.01},
@@ -220,10 +283,60 @@ class ProviderProbeTests(unittest.TestCase):
             timeout=deadline,
         )
 
-    def status(self):
+    def status(self, path="/test/status"):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(self.url + "/test/status", timeout=3) as response:
+        with opener.open(self.url + path, timeout=3) as response:
             return json.load(response)
+
+    def test_ollama_stream_is_closed_before_completion_and_owned_model_is_released(
+        self,
+    ):
+        result = self.run_probe("ollama", extra_args=("--cancel-stream",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "confirmed")
+        cancellation = report["cancellation"]
+        self.assertTrue(cancellation["clientDisconnected"])
+        self.assertEqual(cancellation["providerStopped"], "not-observed")
+        disconnected_at = datetime.fromisoformat(cancellation["clientDisconnectedAt"])
+        release_at = datetime.fromisoformat(cancellation["releaseRequestedAt"])
+        self.assertGreaterEqual((release_at - disconnected_at).total_seconds(), 1.9)
+        self.assertEqual(self.status("/test/stream-status"), {"disconnected": True})
+        self.assertEqual(self.status(), {"loads": 1, "unloads": 1, "loaded": []})
+
+    def test_lmstudio_stream_targets_owned_instance_and_is_closed_before_release(self):
+        result = self.run_probe(extra_args=("--cancel-stream",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "confirmed")
+        self.assertTrue(report["cancellation"]["clientDisconnected"])
+        self.assertEqual(report["cancellation"]["providerStopped"], "not-observed")
+        self.assertEqual(self.status("/test/stream-status"), {"disconnected": True})
+        self.assertEqual(self.status(), {"loads": 1, "unloads": 1, "loaded": []})
+
+    def test_refused_release_blocks_requested_replacement(self):
+        self.server.refuse_release = True
+        result = self.run_probe(
+            extra_args=("--replacement-model", "fixture/replacement")
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "unconfirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
+        self.assertEqual(
+            self.status(),
+            {"loads": 1, "unloads": 1, "loaded": [{"id": "owned-fixture"}]},
+        )
+
+    def test_confirmed_release_allows_requested_replacement(self):
+        result = self.run_probe(
+            extra_args=("--replacement-model", "fixture/replacement")
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "confirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "confirmed")
+        self.assertEqual(self.status(), {"loads": 2, "unloads": 2, "loaded": []})
 
     def test_operator_can_load_and_confirm_release_of_lmstudio_instance(self):
         result = self.run_probe()
@@ -335,12 +448,33 @@ class ProviderProbeTests(unittest.TestCase):
             self.status(), {"loads": 0, "unloads": 0, "loaded": [{"id": "preexisting"}]}
         )
 
-    def test_release_deadline_does_not_turn_a_stale_allocation_into_success(self):
+    def test_stale_inventory_blocks_requested_replacement_after_unload_ack(self):
         self.server.release_delay = -1
-        result = self.run_probe(extra_args=("--timeout-seconds", "0.15"), deadline=3)
+        result = self.run_probe(
+            extra_args=(
+                "--timeout-seconds",
+                "0.15",
+                "--replacement-model",
+                "fixture/replacement",
+            ),
+            deadline=3,
+        )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)["releaseState"], "unconfirmed")
-        self.assertEqual(self.status()["loaded"], [{"id": "owned-fixture"}])
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "unconfirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
+        self.assertEqual(
+            self.status(),
+            {"loads": 1, "unloads": 1, "loaded": [{"id": "owned-fixture"}]},
+        )
+
+    def test_cancellation_and_replacement_require_separate_runs(self):
+        result = self.run_probe(
+            extra_args=("--cancel-stream", "--replacement-model", "fixture/replacement")
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("separate", result.stderr)
+        self.assertEqual(self.status(), {"loads": 0, "unloads": 0, "loaded": []})
 
     def test_nonregular_credential_reference_is_rejected_without_blocking(self):
         with tempfile.TemporaryDirectory() as directory:

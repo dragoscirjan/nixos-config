@@ -1,8 +1,8 @@
 # Observe native provider load and release on the Mac
 
-**Status: one exclusive load/release observation passed on the Mac M5 for each provider.** See the [Mac results](evidence/mac-m5-launcher-and-provider.md). These observations do not establish real inference cancellation, failed-release behavior, C1 certification or D07 approval.
+**Status: exclusive load/release and streaming cancellation were observed on the Mac M5 for each provider.** Controlled failures to verify release blocked replacements. See the [Mac results](evidence/mac-m5-launcher-and-provider.md). These results do not establish shared ownership, independent memory reclamation, C1 certification or D07 approval.
 
-The opt-in `tests/provider_probe.py` CLI performs one installed-model load/release observation. It never installs an application, pulls a model, edits provider configuration, stops a daemon or chooses a fallback. The separate [launcher probe](lifecycle.md) remains weightless.
+The opt-in `tests/provider_probe.py` CLI observes installed-model load and release. It can also request and disconnect a short stream, or test a sequential replacement in a separate run. It never installs an application, pulls a model, edits provider configuration, stops a daemon or chooses a fallback. The separate [launcher probe](lifecycle.md) remains weightless.
 
 ## Preconditions and authority
 
@@ -57,6 +57,16 @@ python3 -B local-llm/tests/provider_probe.py \
 
 The probe checks `/api/tags`, refuses any resident `/api/ps` allocations, and preloads through an empty non-streaming `/api/generate` request with a requested 512-token context and 60-second retention. It verifies the selected model/digest in `/api/ps`, records provider-reported expiry/context/memory fields, requests `keep_alive: 0`, and waits for the digest to disappear. The daemon must remain available; no shutdown or process-stop operation is sent. Reported VRAM fields are not independent memory measurements.
 
+## Observe a streaming cancellation
+
+Use only a provider and exact model already approved for an exclusive run. Start a provider-side runtime log capture before you run the probe. For LM Studio, use `lms log stream --json --source runtime` and optionally the `server` source for the client-disconnect event. For an approved, test-owned Ollama server, capture its debug output. Do not restart an unrelated daemon just to collect logs.
+
+Append `--cancel-stream` to the corresponding provider command above. The probe starts generation only after it verifies ownership and the 512-token context. It caps output at 256 tokens, closes the stream after the first non-final text, and allows a two-second log window before it requests unload. The JSON report brackets that window with `clientDisconnectedAt` and `releaseRequestedAt`. It never claims that the provider stopped based on a closed socket alone. Match a provider-side cancellation and slot-stop event to the request before calling cancellation verified. If the provider does not expose that evidence, report cancellation as unverified.
+
+## Test the replacement guard separately
+
+With separately approved installed inputs, append `--replacement-model <exact-key-or-tag>` to the base command. For Ollama also supply `--replacement-digest <approved-digest>`. The probe starts no replacement if the first release fails or its allocation is still reported after unload. It also refuses to load a replacement if that model is missing or the provider is not empty. This is a qualification-only observation, not a general admission controller. Do not combine this option with `--cancel-stream` or try to create a fault by stopping an unrelated daemon.
+
 ## Interpret results and preserve recovery authority
 
 A successful run exits zero with `status: api-observation-passed-native-qualification-pending` and `releaseState: confirmed`. This records the observed HTTP operations; it is deliberately not a certification result.
@@ -67,7 +77,7 @@ On the supported Linux/macOS CLI, a scoped POSIX alarm bounds the whole observat
 
 For native acceptance, accompany the report with independently recorded application/daemon version, embedded engine/build, exact model/artifact/tokenizer/template identity, OS/hardware and permitted ownership mode. LM Studio's REST observations do not supply a complete engine-build inventory. Neither provider's inventory alone proves GPU release or ownership under concurrent external control.
 
-Use the [Mac results](evidence/mac-m5-launcher-and-provider.md) as an example of what to record for [D07](adr-0001-launcher-boundary.md). Successful load/release is one part of native qualification; keep cancellation, failed release and shared ownership separate.
+Use the [Mac results](evidence/mac-m5-launcher-and-provider.md) as an example of what to record for [D07](adr-0001-launcher-boundary.md). Report the load/release checks, provider-side cancellation evidence, controlled failure evidence and shared-ownership limits separately.
 
 ## Protocol sources
 
