@@ -61,6 +61,20 @@ The probe also confirmed a source-defined configuration detail: `idle_timeout <=
 
 For [#20](https://github.com/dragoscirjan/nixos-config/issues/20), use one authoritative admission/ownership mechanism around every platform start, switch and generation path. Keep raw management authority private, prevent inference clients from bypassing that mechanism, and confirm actual provider release before freeing a reservation. Unknown state stays blocked. Preserve attached applications and unrelated allocations. This is the existing specification requirement, not a reason to stack another proxy framework by default.
 
+### T05 fixture-only start and recovery
+
+Run the guard tests from the repository root with Python 3.13:
+
+```sh
+python3.13 -B -m unittest discover -s local-llm/tests -p test_runtime_guard.py
+```
+
+The tests use two synthetic profile pins, a controlled provider and a temporary state directory. They exercise one admitted managed start across two guard instances (A14), and a reopened guard that blocks another start after a lost reply until the adapter verifies absence (A16–A18, partial). An unreadable reservation also blocks another start. No launcher or weights are loaded.
+
+The guard needs one private, persistent, local state directory shared by all controller instances on a host. Do not remove the lock or reservation to clear a conflict. An adapter may report absence only when it has verified that the recorded operation has no remaining allocation or pending work. Reconciliation does not stop or adopt processes, or replay a request.
+
+The CLI and inference routes do not use this guard yet. Generation, cancellation, stop/switch, attached ownership modes and native provider recovery are not covered by this slice.
+
 ## Provider integration contract: documented, not live-qualified
 
 The following native API facts were reviewed on 29 November 2026. The public pages are moving documentation, not installed-release certification. The owner then used the [provider procedure](provider-qualification.md) to confirm one exclusive load/release observation per provider on the Mac; see the [results](evidence/mac-m5-launcher-and-provider.md). The follow-up also observed native generation stop before unload and used controlled faults to verify that a real resident allocation with an `unconfirmed` release blocks replacement. No spontaneous provider failure or shared allocation is certified.
