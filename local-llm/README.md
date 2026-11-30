@@ -10,7 +10,7 @@ For the agreed owner-first initiative [#15](https://github.com/dragoscirjan/nixo
 2. [Compatibility and acceptance matrix](acceptance-matrix.md): candidate model/application/version setups, certification tiers and R01–R09 acceptance checks.
 3. [Decisions and preserved evidence](decisions-and-evidence.md): owner decisions, research precedence and later launcher/admission findings.
 
-**The owner approved the contract and initial safety rule: one large model loaded and one answer generated at a time.** Use one API address and select a model; which application runs it is an internal setup choice. The approval record is in [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32). No model/provider tuple is certified. The initial release covers GLM-5.3-Flash, Ripple-65B and explicitly selected Qwen3-Coder-Next; friends/browser work is deferred. llamactl is a candidate to qualify, not a selected framework. These documents do not authorize implementation, model downloads, live qualification or activation.
+**The owner approved the contract and initial safety rule: one large model loaded and one answer generated at a time.** Use one API address and select a model; which application runs it is an internal setup choice. The approval record is in [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32). No model/provider tuple is certified. The initial release covers GLM-5.3-Flash, Ripple-65B and explicitly selected Qwen3-Coder-Next; friends/browser work is deferred. The [D07 decision](adr-0001-launcher-boundary.md) selects llamactl only as a bounded launcher. These documents do not authorize implementation, model downloads, live qualification or activation.
 
 The older recommendations below and in the research reports are preserved as historical alternatives. In particular, LiteLLM/Open WebUI and additional models are not mandatory components or scope of the agreed initial release. Use the decision record to distinguish agreed scope from proposals.
 
@@ -21,6 +21,10 @@ The older recommendations below and in the research reports are preserved as his
 ## Continue launcher and lifecycle qualification
 
 The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) describes the local fixture tests, six opt-in native CLI acceptance cases and provider boundaries. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) records 15 weightless observations and three admission/recovery limitations, including expanded concurrent-start, busy-switch and orphan-restart investigations. The [Mac M5 results](evidence/mac-m5-launcher-and-provider.md) record six passing launcher fixture cases, exclusive load/release and streaming cancellation for LM Studio and Ollama, and a controlled failure that blocked replacement for each provider. Shared ownership is not qualified. The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md), not production approval.
+
+## Validate and inspect an owner catalog
+
+[#19](https://github.com/dragoscirjan/nixos-config/issues/19) adds a versioned catalog and an offline-first owner CLI. Follow the [owner catalog guide](owner-cli.md) to try it without a model or launcher. The optional launcher observation is read-only. Lifecycle commands fail closed until the authoritative admission guard is connected.
 
 ## Earlier research recommendation (not a selected architecture)
 

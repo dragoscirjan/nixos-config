@@ -1,0 +1,159 @@
+{
+  "aliases": {
+    "fixture": "fixture-profile@sha256:b080586fdf643fada80360edb4dc51af8b1d642f3c0f7ded421d1b2f0df6c40f"
+  },
+  "profiles": [
+    {
+      "capabilities": {
+        "anthropic_api": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "batching": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "cancellation": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "embeddings": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "images": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "reasoning_separation": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "responses_api": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "streaming": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "structured_output": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "text_chat": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "tools": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        },
+        "usage_accuracy": {
+          "condition_ref": null,
+          "evidence_ref": null,
+          "state": "unqualified"
+        }
+      },
+      "enabled": true,
+      "execution": {
+        "provider_id": "fixture-provider",
+        "resource_id": "fixture-resource",
+        "runtime": {
+          "adapter_version": "1.0.0-fixture",
+          "application_version": "1.2.3-fixture",
+          "engine_build": "r123-fixture",
+          "platform": "aarch64-darwin"
+        }
+      },
+      "format": {
+        "parser": "sha256:b17d45121150928f2146af49e195eff1eef5d67325be273a733fb74acadaa342",
+        "stops": "sha256:93dc77265fc67a13ee547a43e1c1ba4bc30c8b84430a8ffe6b4a490b6339db65",
+        "template": "sha256:5cde0f1298f41f7d1c8b907a36992a7a513225a2615bd6e307bf1a9149b06b40"
+      },
+      "id": "fixture-profile",
+      "limits": {
+        "context_tokens": 128,
+        "generation_concurrency": 1,
+        "memory_bytes": 1024,
+        "output_tokens": 16,
+        "policy_ref": "fixture-policy",
+        "queue_ms": 0,
+        "release_ms": 10,
+        "request_ms": 10,
+        "startup_ms": 10,
+        "test_ref": "fixture-limits"
+      },
+      "mode": {
+        "draft": null,
+        "evidence_ref": null,
+        "kind": "target-only",
+        "parameters": {}
+      },
+      "policy": {
+        "connection": "private",
+        "fallback": "none",
+        "local_only": true
+      },
+      "qualification": {
+        "evidence_ref": null,
+        "tier": "experimental"
+      },
+      "revision": "sha256:b080586fdf643fada80360edb4dc51af8b1d642f3c0f7ded421d1b2f0df6c40f",
+      "schema_version": 1,
+      "storage": {
+        "cache_ref": "fixture-private-cache",
+        "model_store_ref": "fixture-private-store",
+        "state_ref": "fixture-private-state"
+      },
+      "target": {
+        "conversion_ref": "fixture-conversion",
+        "files": {
+          "fixture-shard-1": "sha256:df3598cd66f1bb5bc4e2c17be89b7c7ecf0c81e53939f471a6b72db8d139edae"
+        },
+        "manifest": "sha256:05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f",
+        "quantization": "Q4-fixture",
+        "repository": "fixture-owner/fixture-model",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tokenizer": "sha256:5f97e3774c51edd1d63706c2ec3826c564a067794770cdab0f8c4797971cacf9"
+      }
+    }
+  ],
+  "providers": [
+    {
+      "bindings": [
+        {
+          "launcher_instance_id": "17",
+          "modes": [
+            "target-only",
+            "dflash2"
+          ],
+          "ownership": "managed-provider",
+          "resource_id": "fixture-resource",
+          "runtime": {
+            "adapter_version": "1.0.0-fixture",
+            "application_version": "1.2.3-fixture",
+            "engine_build": "r123-fixture",
+            "platform": "aarch64-darwin"
+          }
+        }
+      ],
+      "endpoint_ref": "fixture-private-endpoint",
+      "id": "fixture-provider",
+      "kind": "llama.cpp",
+      "secret_ref": "fixture-private-secret-ref"
+    }
+  ],
+  "schema_version": 1
+}
