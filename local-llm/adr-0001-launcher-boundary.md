@@ -24,10 +24,10 @@ This is a proposed integration direction only. Do not expose a production servic
 | Crash reconciliation | Controller restart is now observed before orphan cleanup. The original orphan can remain reachable while the new catalog reports no running instance. | Harness recovery is explicit and capability-bound; it is not automatic framework reconciliation. |
 | Admission | Administrative starts can exceed the configured instance cap; simultaneous generations reach one fixture. | The candidate alone does not enforce the platform policy. T05 remains required. |
 | Failed provider release | REST/CLI tests retain `unconfirmed` release and a verified recovery handle; stale inventory never becomes a success merely because unload returned 200. | HTTP doubles only. Real provider failed-release/switch behavior remains part of native qualification. |
-| Native provider ownership/release | Mac-run probes are prepared for installed LM Studio/llmster and local Ollama, with explicit cold exclusive windows and no implicit pulls. | No real Mac provider run has been performed here. Shared/concurrent attached-model ownership remains unqualified. |
-| Native tuple and provenance | Pinned tools, model identity and source-hashed receipts are recorded; original Mac models remain unchanged. | Exact installed Mac app/engine/model tuple and native memory/quality evidence are still needed. |
+| Native provider ownership/release | The M5 inventory confirmed one load and release each for LM Studio and local-only Ollama in separate cold, exclusive windows. | Inventory removal is not independent memory-release proof. Shared or concurrent attached-model ownership remains unqualified. |
+| Native tuple and provenance | Six weightless M5 checks passed with the pinned launcher. The provider record includes the LM Studio app bundle version, Ollama server version, selected model keys and the Ollama model digest. | Exact engine/runner builds, LM Studio artifact checksum and independent memory and quality evidence are still needed. |
 
-See [launcher observations](lifecycle.md), [current native receipt](evidence/linux-launcher-lifecycle.json) and [Mac provider procedure](provider-qualification.md). The earlier direct Gemma reply is useful preliminary engine evidence, not a launcher/provider certification.
+See [launcher observations](lifecycle.md), the [Linux launcher receipt](evidence/linux-launcher-lifecycle.json), the [Mac launcher and provider observations](evidence/mac-m5-launcher-and-provider.md) and the [Mac provider procedure](provider-qualification.md). The earlier direct Gemma reply is useful preliminary engine evidence, not a launcher/provider certification.
 
 ## Alternatives considered
 
@@ -47,9 +47,9 @@ Until those gates close, the decision remains **pending**. This is a no-go for c
 
 | Item | State |
 |---|---|
-| Mac LM Studio/llmster app and embedded engine inventory | Pending owner-run evidence |
-| Mac Ollama daemon/runner and exact local-model inventory | Pending owner-run evidence |
-| Native load/release and permitted attached/delegated ownership | Pending; prepared tools do not certify shared ownership |
+| Mac LM Studio/llmster app and embedded engine inventory | Installed LM Studio app bundle `0.4.18+1`; selected engine build pending |
+| Mac Ollama daemon/runner and exact local-model inventory | Server `0.31.1` and exact `gemma3:1b` digest recorded; separate runner build pending |
+| Native load/release and permitted attached/delegated ownership | Two exclusive load/release observations passed; shared ownership remains unqualified |
 | Native failed-release/switch and cancellation evidence | Pending |
 | Final framework go/no-go, conditions, approver and date | Pending explicit owner decision |
 

@@ -1,6 +1,6 @@
 # Observe native provider load and release on the Mac
 
-**Status: tooling prepared; native Mac LM Studio/Ollama runs are pending.** The owner chose to run these later on the Mac M5. Passing HTTP-double tests here is not native-provider proof, C1 certification or D07 approval.
+**Status: one exclusive load/release observation passed on the Mac M5 for each provider.** See the [Mac results](evidence/mac-m5-launcher-and-provider.md). These observations do not establish real inference cancellation, failed-release behavior, C1 certification or D07 approval.
 
 The opt-in `tests/provider_probe.py` CLI performs one installed-model load/release observation. It never installs an application, pulls a model, edits provider configuration, stops a daemon or chooses a fallback. The separate [launcher probe](lifecycle.md) remains weightless.
 
@@ -67,7 +67,7 @@ On the supported Linux/macOS CLI, a scoped POSIX alarm bounds the whole observat
 
 For native acceptance, accompany the report with independently recorded application/daemon version, embedded engine/build, exact model/artifact/tokenizer/template identity, OS/hardware and permitted ownership mode. LM Studio's REST observations do not supply a complete engine-build inventory. Neither provider's inventory alone proves GPU release or ownership under concurrent external control.
 
-Return those non-sensitive Mac results for the [D07 decision record](adr-0001-launcher-boundary.md). Until then, the real-provider and final Mac evidence remain open.
+Use the [Mac results](evidence/mac-m5-launcher-and-provider.md) as an example of what to record for [D07](adr-0001-launcher-boundary.md). Successful load/release is one part of native qualification; keep cancellation, failed release and shared ownership separate.
 
 ## Protocol sources
 

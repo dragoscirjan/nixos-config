@@ -31,7 +31,7 @@ The recorded final status is `probe-passed-framework-decision-pending`, with 15 
 
 The probe closes streams, stops its own launcher and releases its owned fixture processes. A deliberately unregistered sentinel must survive launcher switching, crash and shutdown; the harness stops that sentinel only at final cleanup. Crash-orphan cleanup verifies each fixture's identity and private cleanup capability, never a process-name search or an unverified stale PID. Successful cleanup removes the private directory. If release is uncertain, the probe fails and retains the private recovery directory; do not publish its configuration or delete its ownership records merely to obtain a clean result.
 
-Native Mac execution remains pending. The corresponding installed package path uses `aarch64-darwin`, but Linux results and Darwin Nix evaluation do not establish that the Mac binary or providers work.
+On the Mac, the corresponding installed package path uses `aarch64-darwin`. The owner ran all six fixture acceptance cases on the M5 Max; see the [Mac results](evidence/mac-m5-launcher-and-provider.md). These cases use the native launcher, but not a model or numerical inference engine.
 
 ## Observed Linux results
 
@@ -63,7 +63,7 @@ For [#20](https://github.com/dragoscirjan/nixos-config/issues/20), use one autho
 
 ## Provider integration contract: documented, not live-qualified
 
-The following native API facts were reviewed on 29 November 2026. The public pages are moving documentation, not installed-release certification. No live LM Studio/llmster or Ollama model lifecycle test was performed here. The owner chose later native execution on the Mac; the [prepared procedure](provider-qualification.md) and 18 HTTP-double tests are preparation, not that missing proof. Refused/stale release remains `unconfirmed`, retains verified ownership metadata and never authorizes a replacement.
+The following native API facts were reviewed on 29 November 2026. The public pages are moving documentation, not installed-release certification. The owner then used the [provider procedure](provider-qualification.md) to confirm one exclusive load/release observation per provider on the Mac; see the [results](evidence/mac-m5-launcher-and-provider.md). Refused or stale release remains covered by HTTP-double tests only. An `unconfirmed` result retains verified ownership metadata and never authorizes a replacement.
 
 | Provider | Required boundary |
 |---|---|
@@ -84,10 +84,10 @@ The Linux proof supports that candidate's basic managed-process and routing feas
 | Check contribution | Evidence now | Still required |
 |---|---|---|
 | A03 / A06 | Custom fixture boundary, unsupported pass-through, downstream disconnect. | Real adapter protocols, features and numerical cancellation. |
-| A10 | Owned fixture lifecycle plus unrelated sentinel preservation. | Exact real-provider/allocation release and worker ownership. |
-| A11 / A12 | Provider contracts plus prepared cold/exclusive load/release probes and HTTP-double tests. | Native attached/delegated-model proofs; not certified by mocks or snapshots. |
-| A14 / A15 / A16 / A18 | Concurrent admin/inference starts, concurrent streams, idle/busy switch, startup/backend restart and restart-with-orphan observations. | Native failed-release/switch proof and provider release; authoritative cross-provider admission and automatic reconciliation remain later implementation work. |
-| A21 / A23 | Native candidate permission checks, pinned release provenance and runtime metadata limitation. | Complete protected-operation matrix, installed Mac/provider inventories and owner D07 decision. |
+| A10 | Owned fixture lifecycle plus unrelated sentinel preservation. | Real-provider worker ownership and independent memory-release evidence. |
+| A11 / A12 | Provider contracts, HTTP-double tests and one native cold/exclusive load/release observation per provider. | Shared or concurrent ownership and the full attached/delegated-mode contract; inventory snapshots alone are insufficient. |
+| A14 / A15 / A16 / A18 | Concurrent admin/inference starts, concurrent streams, idle/busy switch, startup/backend restart and restart-with-orphan observations. | Native failed-release/switch proof; authoritative cross-provider admission and automatic reconciliation remain later implementation work. |
+| A21 / A23 | Native candidate permission checks, pinned release provenance and partial Mac/provider version evidence. | Complete protected-operation matrix, exact engine/runner and model provenance, and owner D07 decision. |
 
 No global acceptance check or C1/C2 tuple is marked passed by these partial contributions. Final quality, memory, long-context, performance and native Mac qualification remain open.
 

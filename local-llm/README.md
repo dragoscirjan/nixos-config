@@ -20,7 +20,7 @@ The older recommendations below and in the research reports are preserved as his
 
 ## Continue launcher and lifecycle qualification
 
-The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) provides 34 deterministic tests, six opt-in native CLI acceptance cases and provider boundaries. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) records 15 weightless observations and three admission/recovery limitations, including expanded concurrent-start, busy-switch and orphan-restart investigations. [Mac provider probes](provider-qualification.md) are prepared for later owner execution; the [D07 ADR](adr-0001-launcher-boundary.md) remains Proposed. Neither HTTP doubles nor the Linux fixture probe qualifies a real provider/model or the Mac M5.
+The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) provides 34 deterministic tests, six opt-in native CLI acceptance cases and provider boundaries. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) records 15 weightless observations and three admission/recovery limitations, including expanded concurrent-start, busy-switch and orphan-restart investigations. The [Mac M5 results](evidence/mac-m5-launcher-and-provider.md) record six passing launcher fixture cases and one exclusive load/release observation each for LM Studio and Ollama. Real inference cancellation and failed-release behavior are still open. The [D07 ADR](adr-0001-launcher-boundary.md) remains Proposed.
 
 ## Earlier research recommendation (not a selected architecture)
 
@@ -63,7 +63,7 @@ Sizes are decimal GB of files, **not runtime memory or tested performance**. Sou
 
 ## Scope and owner preferences
 
-- **Capacity target: the owner's stated 128 GB Mac.** Exact chip/GPU details remain unverified; they are not a blocker for this research and no chip-specific speed estimate is assumed.
+- **Capacity target: Apple M5 Max with 128 GiB of unified memory.** This does not establish the memory fit or speed of any model.
 - Workloads: coding/agents, chat/reasoning, personal devices, and possible private sharing with friends.
 - GLM remains in scope regardless of cloud catalogue labels. The owner reports a local run; its exact downloaded artifact and runtime are not yet identified.
 - Qwen-model avoidance is a selection preference, not a verified training-data provenance guarantee. Other publishers can use Qwen-generated synthetic data.
