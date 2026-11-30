@@ -41,6 +41,8 @@ def record_release_request(report):
 
 @contextmanager
 def observation_deadline(seconds):
+    if seconds <= 0:
+        raise ProbeFailure("provider observation deadline exceeded")
     if any(signal.getitimer(signal.ITIMER_REAL)):
         raise ProbeFailure(
             "observation timer is already in use; no provider operation attempted"
@@ -68,25 +70,41 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
 
 class Transport:
     def __init__(self, url, timeout, token=None):
-        parsed = urllib.parse.urlsplit(url)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-            or parsed.path not in {"", "/"}
-        ):
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            valid_origin = (
+                parsed.scheme in {"http", "https"}
+                and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                and (parsed.port is None or parsed.port > 0)
+                and parsed.username is None
+                and parsed.password is None
+                and not parsed.query
+                and not parsed.fragment
+                and parsed.path in {"", "/"}
+            )
+        except ValueError:
+            valid_origin = False
+        if not valid_origin:
             raise ProbeFailure(
                 "provider URL must be an explicit loopback origin without credentials"
             )
         self.origin = url.rstrip("/")
-        self.deadline = time.monotonic() + timeout
+        self.deadline = self.hard_deadline = time.monotonic() + timeout
+        self.observation_cutoff = self.hard_deadline - min(5, timeout / 4)
         self.token = token
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), NoRedirects()
         )
+
+    @contextmanager
+    def phase(self, *, cleanup=False):
+        # Reserve part of the overall budget for identity recheck and release.
+        self.deadline = self.hard_deadline if cleanup else self.observation_cutoff
+        try:
+            with observation_deadline(self.deadline - time.monotonic()):
+                yield
+        finally:
+            self.deadline = self.hard_deadline
 
     @contextmanager
     def open(self, path, body=None):
@@ -111,6 +129,8 @@ class Transport:
                 f"provider rejected an operation: HTTP {error.code}"
             ) from error
         except (OSError, HTTPException, ValueError) as error:
+            if time.monotonic() >= self.deadline:
+                raise ProbeFailure("provider observation deadline exceeded") from error
             raise ProbeFailure(
                 "provider operation failed; inspect the provider before retrying"
             ) from error
@@ -180,7 +200,7 @@ class LMStudio:
     def inventory(self):
         models = inventory_entries(self.transport.request("/api/v1/models"), ["key"])
         for model in models:
-            instances = model.get("loaded_instances", [])
+            instances = model.get("loaded_instances")
             if not isinstance(instances, list) or any(
                 not isinstance(item, dict)
                 or not isinstance(item.get("id"), str)
@@ -263,61 +283,71 @@ class Ollama:
 
 
 def observe_ollama(client, model, digest, report, cancel_stream=False):
-    entry = next(
-        (item for item in client.installed() if item.get("name") == model), None
-    )
-    if entry is None:
-        raise ProbeFailure("selected model is not installed; no pull will be attempted")
-    if (
-        entry.get("digest") != digest
-        or entry.get("remote_host")
-        or entry.get("remote_model")
-        or model.endswith(":cloud")
-    ):
-        raise ProbeFailure("selected model digest/local identity is not approved")
-    if client.inventory():
-        raise ProbeFailure(
-            "provider already has resident allocations; use an exclusive empty test window"
-        )
-    version = client.version()
-    report["releaseState"] = "unconfirmed"
-    client.preload(model)
-    loaded = client.inventory()
-    if (
-        len(loaded) != 1
-        or loaded[0].get("name") != model
-        or loaded[0].get("digest") != digest
-    ):
-        raise ProbeFailure(
-            "preloaded model identity is uncertain; no name-only unload was attempted"
-        )
-    report["ownedHandle"] = {"model": model, "digest": digest}
-    report["retentionObserved"] = {
-        "expiresAt": loaded[0].get("expires_at"),
-        "contextLength": loaded[0].get("context_length"),
-        "providerReportedVramBytes": loaded[0].get("size_vram"),
-    }
     try:
-        if cancel_stream:
-            if loaded[0].get("context_length") != 512:
-                raise ProbeFailure(
-                    "effective Ollama context differs from the requested limit"
-                )
-            observe_disconnect(lambda: client.cancel_stream(model), report)
-    finally:
-        if cancel_stream and not any(
-            item["name"] == model and item["digest"] == digest
-            for item in client.inventory()
-        ):
-            raise ProbeFailure(
-                "model identity changed; no name-only unload was attempted"
+        with client.transport.phase():
+            entry = next(
+                (item for item in client.installed() if item.get("name") == model),
+                None,
             )
-        record_release_request(report)
-        client.unload(model)
-        pause = threading.Event()
-        while any(item.get("digest") == digest for item in client.inventory()):
-            pause.wait(0.05)
-        report["releaseState"] = "confirmed"
+            if entry is None:
+                raise ProbeFailure(
+                    "selected model is not installed; no pull will be attempted"
+                )
+            if (
+                entry.get("digest") != digest
+                or entry.get("remote_host")
+                or entry.get("remote_model")
+                or model.endswith(":cloud")
+            ):
+                raise ProbeFailure(
+                    "selected model digest/local identity is not approved"
+                )
+            if client.inventory():
+                raise ProbeFailure(
+                    "provider already has resident allocations; use an exclusive empty test window"
+                )
+            version = client.version()
+            report["releaseState"] = "unconfirmed"
+            client.preload(model)
+            loaded = client.inventory()
+            if (
+                len(loaded) != 1
+                or loaded[0].get("name") != model
+                or loaded[0].get("digest") != digest
+            ):
+                raise ProbeFailure(
+                    "preloaded model identity is uncertain; no name-only unload was attempted"
+                )
+            report["ownedHandle"] = {"model": model, "digest": digest}
+            report["retentionObserved"] = {
+                "expiresAt": loaded[0].get("expires_at"),
+                "contextLength": loaded[0].get("context_length"),
+                "providerReportedVramBytes": loaded[0].get("size_vram"),
+            }
+            if cancel_stream:
+                if loaded[0].get("context_length") != 512:
+                    raise ProbeFailure(
+                        "effective Ollama context differs from the requested limit"
+                    )
+                observe_disconnect(lambda: client.cancel_stream(model), report)
+    finally:
+        if "ownedHandle" in report:
+            with client.transport.phase(cleanup=True):
+                current = client.inventory()
+                if (
+                    len(current) != 1
+                    or current[0]["name"] != model
+                    or current[0]["digest"] != digest
+                ):
+                    raise ProbeFailure(
+                        "model identity changed; no name-only unload was attempted"
+                    )
+                record_release_request(report)
+                client.unload(model)
+                pause = threading.Event()
+                while any(item.get("digest") == digest for item in client.inventory()):
+                    pause.wait(0.05)
+                report["releaseState"] = "confirmed"
     return {
         "observedDigest": digest,
         "retentionSecondsRequested": 60,
@@ -327,55 +357,56 @@ def observe_ollama(client, model, digest, report, cancel_stream=False):
 
 
 def instance_ids(models):
-    return {
-        item["id"] for model in models for item in model.get("loaded_instances", [])
-    }
+    return {item["id"] for model in models for item in model["loaded_instances"]}
 
 
 def observe_lmstudio(client, model, report, cancel_stream=False):
-    before = client.inventory()
-    if not any(entry.get("key") == model for entry in before):
-        raise ProbeFailure(
-            "selected model is not installed; no download will be attempted"
-        )
-    if instance_ids(before):
-        raise ProbeFailure(
-            "provider already has resident allocations; use an exclusive empty test window"
-        )
-    report["releaseState"] = "unconfirmed"
-    loaded = client.load(model)
-    handle = loaded.get("instance_id")
-    if not isinstance(handle, str) or not handle:
-        raise ProbeFailure(
-            "load returned no usable ownership handle; release is unconfirmed"
-        )
-    report["returnedHandle"] = handle
-    selected = [entry for entry in client.inventory() if entry.get("key") == model]
-    if handle not in instance_ids(selected):
-        raise ProbeFailure(
-            "load handle does not identify the selected model; no ambiguous unload was attempted"
-        )
-    report["ownedHandle"] = handle
-    config = loaded.get("load_config")
-    context = config.get("context_length") if isinstance(config, dict) else None
-    report["effectiveContextTokens"] = context if type(context) is int else None
     try:
-        if cancel_stream and report["effectiveContextTokens"] == 512:
-            observe_disconnect(lambda: client.cancel_stream(handle), report)
+        with client.transport.phase():
+            before = client.inventory()
+            if not any(entry.get("key") == model for entry in before):
+                raise ProbeFailure(
+                    "selected model is not installed; no download will be attempted"
+                )
+            if instance_ids(before):
+                raise ProbeFailure(
+                    "provider already has resident allocations; use an exclusive empty test window"
+                )
+            report["releaseState"] = "unconfirmed"
+            loaded = client.load(model)
+            handle = loaded.get("instance_id")
+            if not isinstance(handle, str) or not handle:
+                raise ProbeFailure(
+                    "load returned no usable ownership handle; release is unconfirmed"
+                )
+            report["returnedHandle"] = handle
+            selected = [entry for entry in client.inventory() if entry["key"] == model]
+            if handle not in instance_ids(selected):
+                raise ProbeFailure(
+                    "load handle does not identify the selected model; no ambiguous unload was attempted"
+                )
+            report["ownedHandle"] = handle
+            config = loaded.get("load_config")
+            context = config.get("context_length") if isinstance(config, dict) else None
+            report["effectiveContextTokens"] = context if type(context) is int else None
+            if cancel_stream and report["effectiveContextTokens"] == 512:
+                observe_disconnect(lambda: client.cancel_stream(handle), report)
     finally:
-        if cancel_stream and handle not in instance_ids(
-            entry for entry in client.inventory() if entry["key"] == model
-        ):
-            raise ProbeFailure(
-                "instance identity changed; no ambiguous unload was attempted"
-            )
-        record_release_request(report)
-        client.unload(handle)
-        pause = threading.Event()
-        while handle in instance_ids(client.inventory()):
-            # A successful unload response is not proof of release.
-            pause.wait(0.05)
-        report["releaseState"] = "confirmed"
+        if "ownedHandle" in report:
+            with client.transport.phase(cleanup=True):
+                if handle not in instance_ids(
+                    entry for entry in client.inventory() if entry["key"] == model
+                ):
+                    raise ProbeFailure(
+                        "instance identity changed; no ambiguous unload was attempted"
+                    )
+                record_release_request(report)
+                client.unload(handle)
+                pause = threading.Event()
+                while handle in instance_ids(client.inventory()):
+                    # A successful unload response is not proof of release.
+                    pause.wait(0.05)
+                report["releaseState"] = "confirmed"
     if report["effectiveContextTokens"] != 512:
         raise ProbeFailure(
             "effective LM Studio context is unqualified or differs from the requested limit"
@@ -478,31 +509,28 @@ def main():
         replacement = {"model": args.replacement_model, "releaseState": "not-loaded"}
         report["replacement"] = replacement
     try:
-        with observation_deadline(args.timeout_seconds):
-            transport = Transport(
-                args.url, args.timeout_seconds, read_token(args.token_file)
-            )
+        transport = Transport(args.url, args.timeout_seconds)
+        with transport.phase():
+            transport.token = read_token(args.token_file)
+        observe_target(
+            transport,
+            args.provider,
+            args.model,
+            args.expected_digest,
+            report,
+            args.cancel_stream,
+        )
+        if replacement is not None:
+            if report["releaseState"] != "confirmed":
+                raise ProbeFailure("prior release not confirmed; replacement blocked")
             observe_target(
                 transport,
                 args.provider,
-                args.model,
-                args.expected_digest,
-                report,
-                args.cancel_stream,
+                args.replacement_model,
+                args.replacement_digest,
+                replacement,
             )
-            if replacement is not None:
-                if report["releaseState"] != "confirmed":
-                    raise ProbeFailure(
-                        "prior release not confirmed; replacement blocked"
-                    )
-                observe_target(
-                    transport,
-                    args.provider,
-                    args.replacement_model,
-                    args.replacement_digest,
-                    replacement,
-                )
-            report["status"] = "api-observation-passed-native-qualification-pending"
+        report["status"] = "api-observation-passed-native-qualification-pending"
     except (ProbeFailure, KeyError, TypeError) as error:
         report["error"] = (
             str(error)

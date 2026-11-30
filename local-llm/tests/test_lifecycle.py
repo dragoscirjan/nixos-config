@@ -1,17 +1,26 @@
 """Deterministic fixture/isolation tests; never start llamactl or load models."""
 
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
 from lifecycle_fixture import FixtureState, make_server
-from lifecycle_probe import ProbeFailure, Sandbox, child_environment, configuration
+from lifecycle_probe import (
+    ProbeFailure,
+    Sandbox,
+    child_environment,
+    configuration,
+    wait_for,
+)
 
 
 class FixtureTests(unittest.TestCase):
@@ -61,7 +70,9 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["model"], "test")
         self.assertEqual(body["choices"][0]["message"]["content"], "FIXTURE")
-        self.assertEqual(self.server.state.snapshot()["active"], 0)
+        wait_for(
+            lambda: self.request("GET", "/fixture/state")[1]["active"] == 0, timeout=3
+        )
 
     def test_unsupported_protocol_is_explicit(self):
         status, body = self.request("POST", "/v1/messages", {"model": "test"})
@@ -147,7 +158,134 @@ class RepresentationTests(unittest.TestCase):
         self.assertNotIn("fixture-only", str(error.exception))
 
 
+class OnDemandRaceTests(unittest.TestCase):
+    def test_race_report_distinguishes_capacity_refusal_from_other_failures(self):
+        cases = (
+            (
+                503,
+                b'{"error":{"message":"cannot start instance, maximum number of instances reached"}}',
+                "capacity-refused",
+            ),
+            (503, b'{"error":{"message":"backend unavailable"}}', "failed"),
+            (503, b"unparseable", "failed"),
+            (
+                500,
+                b'{"error":{"message":"cannot start instance, maximum number of instances reached"}}',
+                "failed",
+            ),
+        )
+        for status, body, outcome in cases:
+            with self.subTest(status=status, body=body):
+                observed_requests = set()
+                samples = []
+                lock = threading.Lock()
+
+                class RaceHandler(BaseHTTPRequestHandler):
+                    def log_message(self, *_):
+                        pass
+
+                    def reply(self, status_code, raw):
+                        self.send_response(status_code)
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+
+                    def do_POST(self):
+                        name = json.loads(
+                            self.rfile.read(int(self.headers["Content-Length"]))
+                        )["model"]
+                        with lock:
+                            observed_requests.add(name)
+                        if name == "race-one":
+                            self.reply(200, b'{"model":"race-one"}')
+                        else:
+                            self.reply(status, body)
+
+                    def do_GET(self):
+                        with lock:
+                            complete = observed_requests == {"race-one", "race-two"}
+                            samples.append(complete)
+                        catalog = (
+                            [{"name": "race-one", "status": "running"}]
+                            if complete
+                            else []
+                        )
+                        self.reply(200, json.dumps(catalog).encode())
+
+                with ThreadingHTTPServer(("127.0.0.1", 0), RaceHandler) as server:
+                    worker = threading.Thread(
+                        target=server.serve_forever, kwargs={"poll_interval": 0.01}
+                    )
+                    worker.start()
+                    sandbox = Sandbox(Path("/unused-do-not-execute"))
+                    sandbox.port = server.server_address[1]
+                    try:
+                        observation = sandbox.observe_inference_race(
+                            ["race-one", "race-two"], "fixture-key"
+                        )
+                    finally:
+                        sandbox.close()
+                        server.shutdown()
+                        worker.join(timeout=3)
+                self.assertEqual(observation["sampledMaximumRunning"], 1)
+                self.assertTrue(samples[-1])
+                completed, refused_or_failed = observation["outcomes"]
+                self.assertEqual(
+                    completed,
+                    {"instance": "race-one", "outcome": "completed", "httpStatus": 200},
+                )
+                self.assertEqual(refused_or_failed["httpStatus"], status)
+                self.assertEqual(refused_or_failed["outcome"], outcome)
+
+
 class CleanupTests(unittest.TestCase):
+    def test_cli_deadline_gives_owned_children_time_to_stop(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            launcher = Path(temporary) / "fixture-launcher"
+            stopped = Path(temporary) / "launcher-stopped"
+            launcher.write_text(
+                f"#!{sys.executable}\n"
+                "from pathlib import Path\n"
+                "import signal, sys\n"
+                "if '--version' in sys.argv:\n"
+                "    print('llamactl version: v0.23.1')\n"
+                "    sys.exit(0)\n"
+                "def stop(*_):\n"
+                f"    Path({str(stopped)!r}).touch()\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM, stop)\n"
+                "signal.alarm(8)\n"
+                "while True:\n"
+                "    signal.pause()\n"
+            )
+            launcher.chmod(0o700)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).with_name("lifecycle_probe.py")),
+                    "--llamactl",
+                    str(launcher),
+                    "--timeout-seconds",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertIn("lifecycle observation deadline exceeded", report["error"])
+            self.assertEqual(report["cleanupErrors"], [])
+            self.assertTrue(stopped.is_file())
+            prefix = "Private recovery directory (if retained): "
+            recovery_path = next(
+                line.removeprefix(prefix)
+                for line in result.stderr.splitlines()
+                if line.startswith(prefix)
+            )
+            self.assertFalse(Path(recovery_path).exists())
+
     def test_confirmed_cleanup_removes_private_sandbox(self):
         sandbox = Sandbox(Path("/unused-do-not-execute"))
         root = sandbox.root

@@ -134,11 +134,11 @@ Local-only requires a certified local execution route and verified provider conf
 
 ## 8. Nix, host consumers and storage ownership
 
-This documentation change alters no flake outputs, packages or services. Later integration must preserve the following inspected boundaries:
+The opt-in qualification outputs do not activate a controller or change host services. Later integration must preserve the following boundaries:
 
 | Path | Current role and constraint |
 |---|---|
-| `flake.nix` | Owns inputs, package sets, `x86_64-linux` / `aarch64-darwin` outputs and module arguments. No controller package or qualification environment is currently declared. |
+| `flake.nix` | Owns inputs, package sets and module arguments. Both `x86_64-linux` and `aarch64-darwin` declare an opt-in `local-llm-qualification` shell and a `llamactl-qualification` package. These qualification outputs do not install or activate a controller on any host. |
 | `modules/templates/app/ai-llm-basic.nix` | Branches on `isHomeManager`; provides koboldcpp, llama-cpp, ollama and whisper-cpp plus conditional Linux GPU packages. Its NixOS branch already enables `services.ollama`. Its Home Manager branch supplies packages, storage variables and GGUF-directory activation, not an Ollama service declaration. |
 | `modules/templates/app/ai-llm.nix` | Adds LM Studio and imports the basic template when consumed as a module. |
 | `modules/darwin/home.nix` | Manually consumes basic-template packages, session variables and directory activation, plus the extended template's packages. Importing the latter as a function does not recursively merge its `imports`. Preserve these explicit exports. |

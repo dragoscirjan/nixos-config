@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -18,8 +19,18 @@ import urllib.error
 import urllib.request
 
 
+DEFAULT_OBSERVATION_SECONDS = 120
+
+
 class ProbeFailure(RuntimeError):
     """An expected qualification observation could not be established."""
+
+
+class ProbeResponseFailure(ProbeFailure):
+    def __init__(self, status, message, *, detail=""):
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
 
 
 def require(condition, message):
@@ -133,6 +144,8 @@ def configuration(root, port, ports, key):
 
 
 class Sandbox:
+    observation_deadline = None
+
     def __init__(self, binary):
         self.binary = binary
         self.root = Path(tempfile.mkdtemp(prefix="llamactl-qualification-"))
@@ -159,6 +172,16 @@ class Sandbox:
         self.environment = child_environment(self.root, self.config_path)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+    def operation_timeout(self, per_operation):
+        if self.observation_deadline is None:
+            return per_operation
+        remaining = self.observation_deadline - time.monotonic()
+        require(remaining > 0, "lifecycle observation deadline exceeded")
+        return min(per_operation, remaining)
+
+    def wait_for(self, predicate, timeout=15):
+        return wait_for(predicate, timeout=self.operation_timeout(timeout))
+
     def api(
         self,
         method,
@@ -169,6 +192,7 @@ class Sandbox:
         expected=200,
         port=None,
         expect_json=True,
+        timeout=10,
     ):
         token = self.key if key == "management" else key
         headers = {"Content-Type": "application/json"}
@@ -181,7 +205,9 @@ class Sandbox:
             headers=headers,
         )
         try:
-            response = self.opener.open(request, timeout=10)
+            response = self.opener.open(
+                request, timeout=self.operation_timeout(timeout)
+            )
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -194,7 +220,9 @@ class Sandbox:
                 else raw.decode("utf-8")
             )
         except ValueError as error:
-            raise ProbeFailure(f"non-JSON response for {method} {path}") from error
+            raise ProbeResponseFailure(
+                status, f"non-JSON response for {method} {path} (HTTP {status})"
+            ) from error
         if status != expected:
             detail = payload.get("error", {}) if isinstance(payload, dict) else {}
             message = (
@@ -207,12 +235,15 @@ class Sandbox:
             for secret in self.secrets:
                 message = message.replace(secret, "<redacted>")
             message = message.replace(str(self.root), "<sandbox>")
-            raise ProbeFailure(
-                f"{method} {path}: expected {expected}, received {status}: {message}"
+            raise ProbeResponseFailure(
+                status,
+                f"{method} {path}: expected {expected}, received {status}: {message}",
+                detail=message,
             )
         return payload
 
     def start(self):
+        self.operation_timeout(1)
         require(
             self.process is None or self.process.poll() is not None,
             "launcher already running",
@@ -236,7 +267,7 @@ class Sandbox:
             self.api("GET", "/api/v1/instances", key=None, expected=401)
             return version
 
-        wait_for(ready)
+        self.wait_for(ready)
 
     def state(self, model, *, sentinel=False):
         directory = "sentinel" if sentinel else "state"
@@ -297,8 +328,66 @@ class Sandbox:
             expected=expected,
         )
 
+    def observe_inference_race(self, names, key):
+        barrier = threading.Barrier(len(names))
+
+        def request_at_barrier(name):
+            barrier.wait(timeout=self.operation_timeout(5))
+            try:
+                reply = self.infer(name, key)
+                if not isinstance(reply, dict) or reply.get("model") != name:
+                    raise ProbeResponseFailure(
+                        200, "unexpected fixture inference response"
+                    )
+                return {"instance": name, "outcome": "completed", "httpStatus": 200}
+            except ProbeResponseFailure as error:
+                capacity_refused = (
+                    error.status == 503
+                    and error.detail
+                    == "cannot start instance, maximum number of instances reached"
+                )
+                return {
+                    "instance": name,
+                    "outcome": "capacity-refused" if capacity_refused else "failed",
+                    "httpStatus": error.status,
+                    "details": str(error),
+                }
+            except (ProbeFailure, OSError, http.client.HTTPException) as error:
+                return {
+                    "instance": name,
+                    "outcome": "failed",
+                    "httpStatus": None,
+                    "details": type(error).__name__,
+                }
+
+        def sample_running():
+            return sum(
+                item["name"] in names and item["status"] == "running"
+                for item in self.api("GET", "/api/v1/instances")
+            )
+
+        maximum = 0
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            raced = [pool.submit(request_at_barrier, name) for name in names]
+            pause = threading.Event()
+            while not all(pending.done() for pending in raced):
+                maximum = max(maximum, sample_running())
+                pause.wait(0.02)
+            outcomes = [pending.result() for pending in raced]
+        # A completion can race the last in-flight sample.
+        maximum = max(maximum, sample_running())
+        return {
+            "requestsAttempted": len(names),
+            "outcomes": outcomes,
+            "sampledMaximumRunning": maximum,
+            "capacitySatisfiedInSamples": maximum <= 1,
+            "measurement": "sampled controller-reported running status, not real weight allocation",
+        }
+
     def stream(self, name, key):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.port, timeout=self.operation_timeout(10)
+        )
         connection.request(
             "POST",
             "/v1/chat/completions",
@@ -326,6 +415,7 @@ class Sandbox:
         self.streams.clear()
 
     def start_sentinel(self):
+        self.operation_timeout(1)
         port = self.sentinel_port
         (self.root / "sentinel" / "sentinel.ready").touch()
         self.sentinel = subprocess.Popen(
@@ -345,7 +435,7 @@ class Sandbox:
             stdout=self.log,
             stderr=subprocess.STDOUT,
         )
-        return wait_for(lambda: self.state("sentinel", sentinel=True))
+        return self.wait_for(lambda: self.state("sentinel", sentinel=True))
 
     def cleanup_backends(self):
         # Crash-orphan cleanup uses each fixture's private capability and identity,
@@ -356,7 +446,7 @@ class Sandbox:
                 continue
             try:
                 observed = self.api(
-                    "GET", "/fixture/state", key=None, port=state["port"]
+                    "GET", "/fixture/state", key=None, port=state["port"], timeout=2
                 )
                 require(
                     observed["identity"] == state["identity"],
@@ -368,8 +458,11 @@ class Sandbox:
                     {"control_token": state["control_token"]},
                     key=None,
                     port=state["port"],
+                    timeout=2,
                 )
-                wait_for(lambda: not json.loads(path.read_text())["running"])
+                self.wait_for(
+                    lambda: not json.loads(path.read_text())["running"], timeout=3
+                )
             except (OSError, urllib.error.URLError, ProbeFailure) as error:
                 self.cleanup_errors.append(
                     type(error).__name__ + ": owned fixture release unconfirmed"
@@ -377,9 +470,10 @@ class Sandbox:
 
     def stop_launcher(self):
         if self.process is not None and self.process.poll() is None:
+            timeout = self.operation_timeout(40)
             self.process.terminate()
             try:
-                self.process.wait(timeout=40)
+                self.process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
@@ -431,13 +525,13 @@ def exercise(sandbox, checks, findings, scenarios):
     checks.append("management/inference separation and running-only permission")
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(sandbox.infer, "alpha", all_key)
-        wait_for(lambda: sandbox.state("alpha"))
+        sandbox.wait_for(lambda: sandbox.state("alpha"))
         require(not pending.done(), "inference completed before backend readiness")
         require(
             sandbox.state("alpha")["active"] == 0, "unready backend received inference"
         )
         (sandbox.root / "state" / "alpha.ready").touch()
-        reply = pending.result(timeout=25)
+        reply = pending.result(timeout=sandbox.operation_timeout(25))
     require(
         reply["model"] == "alpha" and reply["seen_model"] == "alpha",
         "incorrect custom model route",
@@ -453,20 +547,20 @@ def exercise(sandbox, checks, findings, scenarios):
     checks.append("no-evict key cannot start at configured capacity")
     (sandbox.root / "state" / "beta.ready").touch()
     sandbox.infer("beta", all_key)
-    wait_for(lambda: not sandbox.state("alpha")["running"])
+    sandbox.wait_for(lambda: not sandbox.state("alpha")["running"])
     checks.append("automatic switch stops owned prior backend")
     sandbox.api("POST", "/api/v1/instances/beta/stop")
     barrier = threading.Barrier(2)
 
     def start_at_barrier(name):
-        barrier.wait(timeout=5)
+        barrier.wait(timeout=sandbox.operation_timeout(5))
         return sandbox.api("POST", "/api/v1/instances/" + name + "/start")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         starts = [pool.submit(start_at_barrier, name) for name in ["alpha", "beta"]]
         for pending in starts:
-            pending.result(timeout=15)
-    wait_for(
+            pending.result(timeout=sandbox.operation_timeout(15))
+    sandbox.wait_for(
         lambda: sandbox.state("alpha")["running"] and sandbox.state("beta")["running"]
     )
     running = sum(bool(sandbox.state(name)["running"]) for name in ["alpha", "beta"])
@@ -481,23 +575,23 @@ def exercise(sandbox, checks, findings, scenarios):
     findings.append("management start bypasses max_running_instances=1")
     sandbox.api("POST", "/api/v1/instances/alpha/stop")
     sandbox.stream("beta", all_key)
-    wait_for(lambda: sandbox.state("beta")["active"] == 1)
+    sandbox.wait_for(lambda: sandbox.state("beta")["active"] == 1)
     with ThreadPoolExecutor(max_workers=1) as pool:
         switching = pool.submit(sandbox.infer, "alpha", all_key)
-        wait_for(
+        sandbox.wait_for(
             lambda: (
                 sandbox.api("GET", "/api/v1/instances/beta")["status"]
                 == "shutting_down"
             )
         )
         waited = not switching.done() and sandbox.state("beta")["active"] == 1
-        replacement_early = bool(sandbox.state("alpha")["running"])
+        replacement_running = bool(sandbox.state("alpha")["running"])
         require(
-            waited and not replacement_early,
+            waited and not replacement_running,
             "replacement bypassed the active prior request",
         )
         sandbox.close_streams()
-        switching.result(timeout=15)
+        switching.result(timeout=sandbox.operation_timeout(15))
     old = sandbox.state("beta")
     replacement = sandbox.state("alpha")
     ordered = not old["running"] and old["stopped_at"] <= replacement["started_at"]
@@ -509,24 +603,24 @@ def exercise(sandbox, checks, findings, scenarios):
         prior_absent = True
     require(prior_absent, "prior fixture process exit is not confirmed after switching")
     scenarios["busy_switch"] = {
-        "strategy": "drain",
+        "strategy": "unobserved",
         "waitedWhilePriorActive": bool(waited),
-        "replacementStartedBeforeRelease": replacement_early,
+        "replacementRunningBeforeClientClose": replacement_running,
         "priorShutdownRecordedBeforeReplacementStarted": bool(ordered),
         "priorProcessAbsentAfterSwitch": prior_absent,
     }
     checks.append(
-        "busy switch drains the active request before owned fixture replacement"
+        "busy switch waits while prior stream is held; shutdown and replacement order observed after client close"
     )
     sandbox.infer("beta", all_key)
     sandbox.stream("beta", all_key)
     sandbox.stream("beta", all_key)
-    wait_for(lambda: sandbox.state("beta")["active"] >= 2)
+    sandbox.wait_for(lambda: sandbox.state("beta")["active"] >= 2)
     findings.append(
         "launcher does not serialize concurrent generations for one instance"
     )
     sandbox.close_streams()
-    wait_for(
+    sandbox.wait_for(
         lambda: (
             sandbox.state("beta")["active"] == 0
             and sandbox.state("beta")["cancelled"] >= 2
@@ -534,7 +628,7 @@ def exercise(sandbox, checks, findings, scenarios):
     )
     checks.append("stream client disconnect reaches the fixture backend")
     sandbox.process.kill()  # Safe crash injection: no real models or GPUs in this test.
-    sandbox.process.wait(timeout=5)
+    sandbox.process.wait(timeout=sandbox.operation_timeout(5))
     beta_state = sandbox.state("beta")
     require(
         sandbox.api("GET", "/fixture/state", key=None, port=beta_state["port"])[
@@ -571,7 +665,7 @@ def exercise(sandbox, checks, findings, scenarios):
         "harnessRecoveryAfterRestartObservation": False,
     }
     checks.append(
-        "controller restart observed while original orphan is still unreconciled"
+        "original orphan reachability checked after controller restart and before harness recovery"
     )
     sandbox.stop_launcher()
     sandbox.cleanup_backends()
@@ -588,12 +682,12 @@ def exercise(sandbox, checks, findings, scenarios):
     alpha_options["auto_restart"] = True
     sandbox.api("PUT", "/api/v1/instances/alpha", alpha_options)
     sandbox.api("POST", "/api/v1/instances/alpha/start")
-    prior_boot = wait_for(
+    prior_boot = sandbox.wait_for(
         lambda: sandbox.state("alpha") if sandbox.state("alpha")["running"] else None
     )
     sandbox.stop_launcher()
     sandbox.start()
-    booted = wait_for(
+    booted = sandbox.wait_for(
         lambda: (
             sandbox.state("alpha")
             if sandbox.state("alpha")["running"]
@@ -616,7 +710,7 @@ def exercise(sandbox, checks, findings, scenarios):
     sandbox.infer("beta", all_key)
     before_restart = sandbox.state("beta")
     sandbox.api("POST", "/api/v1/instances/beta/restart")
-    after_restart = wait_for(
+    after_restart = sandbox.wait_for(
         lambda: (
             sandbox.state("beta")
             if sandbox.state("beta")["identity"] != before_restart["identity"]
@@ -636,45 +730,15 @@ def exercise(sandbox, checks, findings, scenarios):
     race_key = sandbox.inference_key(race_instances, can_evict=False)
     for name in race_names:
         (sandbox.root / "state" / (name + ".ready")).touch()
-    request_barrier = threading.Barrier(2)
-
-    def request_at_barrier(name):
-        request_barrier.wait(timeout=5)
-        try:
-            sandbox.infer(name, race_key)
-            return {"instance": name, "outcome": "completed"}
-        except ProbeFailure as error:
-            return {"instance": name, "outcome": "rejected", "details": str(error)}
-
-    maximum = 0
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        raced = [pool.submit(request_at_barrier, name) for name in race_names]
-        pause = threading.Event()
-        while True:
-            observed = sandbox.api("GET", "/api/v1/instances")
-            maximum = max(
-                maximum,
-                sum(
-                    item["name"] in race_names and item["status"] == "running"
-                    for item in observed
-                ),
-            )
-            if all(pending.done() for pending in raced):
-                break
-            pause.wait(0.02)
-        outcomes = [pending.result(timeout=15) for pending in raced]
+    race = sandbox.observe_inference_race(race_names, race_key)
+    scenarios["simultaneous_on_demand_starts"] = race
+    outcomes = {item["outcome"] for item in race["outcomes"]}
     require(
-        any(item["outcome"] == "completed" for item in outcomes),
-        "automatic-start race produced no usable fixture",
+        "failed" not in outcomes,
+        "automatic-start race encountered a non-capacity failure",
     )
-    scenarios["simultaneous_on_demand_starts"] = {
-        "requestsAttempted": 2,
-        "outcomes": outcomes,
-        "sampledMaximumRunning": maximum,
-        "capacitySatisfiedInSamples": maximum <= 1,
-        "measurement": "sampled controller-reported running status, not real weight allocation",
-    }
-    if maximum > 1:
+    require("completed" in outcomes, "automatic-start race produced no usable fixture")
+    if not race["capacitySatisfiedInSamples"]:
         findings.append(
             "simultaneous automatic starts exceeded configured capacity in sampled fixture observations"
         )
@@ -686,7 +750,7 @@ def exercise(sandbox, checks, findings, scenarios):
     ]
     require(shutdown_targets, "no owned running fixture available for shutdown check")
     sandbox.stop_launcher()
-    wait_for(
+    sandbox.wait_for(
         lambda: all(not sandbox.state(name)["running"] for name in shutdown_targets)
     )
     checks.append("graceful launcher shutdown stops its managed backend")
@@ -708,7 +772,15 @@ def main():
         type=Path,
         help="already installed pinned v0.23.1 executable",
     )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=DEFAULT_OBSERVATION_SECONDS,
+        help="cooperative scenario deadline; cleanup has its own bounds",
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
+        parser.error("timeout must be a positive finite number of seconds")
     binary = args.llamactl.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error(
@@ -746,6 +818,12 @@ def main():
         "finalMacQualification": "pending",
     }
     sandbox = Sandbox(binary)
+    print(
+        f"Private recovery directory (if retained): {sandbox.root}",
+        file=sys.stderr,
+        flush=True,
+    )
+    sandbox.observation_deadline = time.monotonic() + args.timeout_seconds
     try:
         exercise(
             sandbox,
@@ -760,10 +838,17 @@ def main():
         ValueError,
         KeyError,
         subprocess.SubprocessError,
+        threading.BrokenBarrierError,
+        http.client.HTTPException,
     ) as error:
         report["status"] = "FAIL"
-        report["error"] = type(error).__name__ + ": " + str(error)
+        if time.monotonic() >= sandbox.observation_deadline:
+            report["error"] = "lifecycle observation deadline exceeded"
+        else:
+            report["error"] = type(error).__name__ + ": " + str(error)
     finally:
+        # Cleanup has its own bounds and does not use the observation deadline.
+        sandbox.observation_deadline = None
         diagnostic = sandbox.close()
         report["cleanupErrors"] = sandbox.cleanup_errors
         if sandbox.cleanup_errors:

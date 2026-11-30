@@ -12,7 +12,7 @@ From the repository root, use the already available qualification Python:
 python3 -B -m unittest discover -s local-llm/tests -p 'test_*.py'
 ```
 
-The fixture and provider CLI tests cover readiness, unsupported errors, isolation, cleanup, and ownership. Provider cases also cover stream disconnect, deferred unload, and replacement allowed only after verified release. They use first-party loopback HTTP doubles, not `llamactl`, user providers or weights. `-B` avoids writing bytecode into the checkout.
+The fixture and provider CLI tests cover readiness, unsupported errors, isolation, cleanup, and ownership. Provider cases also cover stream disconnect, deferred unload, and replacement allowed only after verified release. They use first-party loopback HTTP doubles and a launcher stub, not `llamactl`, user providers or weights. `-B` avoids writing bytecode into the checkout.
 
 ## Run the native launcher probe
 
@@ -27,7 +27,7 @@ python3 -B local-llm/tests/lifecycle_probe.py --llamactl "$launcher"
 
 The probe checks the exact `v0.23.1` release string. It then creates a private temporary home, empty `.env`, configuration, database, logs and fixture state. The child receives a restricted environment, not the user's credentials or `LLAMACTL_*` overrides. The controller and fixtures bind only loopback; management/inference credentials are generated for that run. Reserved controller/backend/sentinel port ranges do not overlap. The probe never requests model downloads or starts a real inference engine.
 
-The recorded final status is `probe-passed-framework-decision-pending`, with 15 successful observations, three verified limitations and an empty `cleanupErrors` list. This is a successful qualification probe, not a framework go/no-go approval. For six public-CLI acceptance assertions over a fresh complete probe run, invoke `python3 -B local-llm/tests/check_lifecycle_acceptance.py --llamactl "$launcher" --case all` under the same execution approval. No secret values or prompts beyond the synthetic fixture text belong in its report.
+The recorded final status is `probe-passed-framework-decision-pending`, with 15 successful observations, three verified limitations and an empty `cleanupErrors` list. This is a successful qualification probe, not a framework go/no-go approval. For six public-CLI acceptance assertions over a fresh complete probe run, invoke `python3 -B local-llm/tests/check_lifecycle_acceptance.py --llamactl "$launcher" --case all` under the same execution approval. No secret values or prompts beyond the synthetic fixture text belong in its report. The probe defaults to a 120-second observation deadline (`--timeout-seconds`); cleanup has separate time bounds. The acceptance runner keeps an outer hard limit. If that limit is hit, cleanup is unconfirmed: consult the private recovery path printed to stderr before child processes start.
 
 The probe closes streams, stops its own launcher and releases its owned fixture processes. A deliberately unregistered sentinel must survive launcher switching, crash and shutdown; the harness stops that sentinel only at final cleanup. Crash-orphan cleanup verifies each fixture's identity and private cleanup capability, never a process-name search or an unverified stale PID. Successful cleanup removes the private directory. If release is uncertain, the probe fails and retains the private recovery directory; do not publish its configuration or delete its ownership records merely to obtain a clean result.
 
@@ -35,7 +35,7 @@ On the Mac, the corresponding installed package path uses `aarch64-darwin`. The 
 
 ## Observed Linux results
 
-The [evidence record](evidence/linux-launcher-lifecycle.json) identifies the approved release archive, inspected source revision and exact SHA-256 of the final native harness/acceptance sources. It separately identifies provider contract-test sources and their non-native boundary. The original nine-observation receipt remains in commit `f60231c6f5db5dd504ddd33a6d30937588f94d33`; the current receipt supersedes it rather than relabeling that historical run. The upstream binary reports `unknown` for its commit/build metadata; that limitation is preserved rather than replaced by the inspected source commit.
+The [evidence record](evidence/linux-launcher-lifecycle.json) identifies the approved release archive, inspected source revision and exact SHA-256 of the native harness and acceptance sources used in the recorded run. It separately identifies provider contract-test sources and their non-native boundary. The original nine-observation receipt remains in commit `f60231c6f5db5dd504ddd33a6d30937588f94d33`; the current receipt supersedes it rather than relabeling that historical run. The upstream binary reports `unknown` for its commit/build metadata; that limitation is preserved rather than replaced by the inspected source commit.
 
 | Observation | Result and boundary |
 |---|---|
@@ -43,7 +43,7 @@ The [evidence record](evidence/linux-launcher-lifecycle.json) identifies the app
 | Readiness | A listening backend returns 503 until the test releases its readiness gate. Inference waits; process existence alone is insufficient. |
 | Routing | One `/v1/chat/completions` endpoint selects the registered fixture model. Unsupported `/v1/messages` is returned as 501, not translated. |
 | Permissions | Missing/invalid credentials and inference keys cannot administer instances. Running-only keys do not launch a stopped instance. A no-evict key cannot start another instance at capacity. |
-| Automatic switching | Idle switching works. With an active stream, the controller drains: no replacement fixture starts while it is held, the prior fixture records completed server shutdown before replacement startup, and its PID is independently absent after the switch. The marker is not an OS-exit timestamp or real weight-release proof. |
+| Automatic switching | Idle switching works. In the busy case, inference for the replacement was pending and the replacement fixture was not running while the prior stream was held. After the probe closed the client stream, the prior fixture recorded server shutdown before replacement startup and its PID was independently absent after the switch. This does not show that the request drained naturally, when the process exited, or that model memory was released. |
 | Concurrent starts | Barrier-synchronized admin starts produce two running fixtures at capacity one. Non-evicting simultaneous inference starts were also investigated: the recorded run samples a maximum of one running instance and one request receives 503. Samples are not an atomic-admission guarantee. |
 | Startup restoration | A previously running instance with `auto_restart: true` starts again without a new inference request. `on_demand_start: false` alone is not a cold-start instruction in this release. |
 | Explicit backend restart | The restart API produces a new owned fixture identity on the assigned port and subsequent routing succeeds. |

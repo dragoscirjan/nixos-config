@@ -20,15 +20,21 @@ class ProviderServer(ThreadingHTTPServer):
         self.loaded_key = "fixture/model"
         self.loads = self.unloads = 0
         self.release_delay = self.pending_release = 0
+        self.stall_inventory_after_unload = False
+        self.release_inventory_requested = threading.Event()
         self.refuse_release = False
+        self.disconnect_on_unload = False
         self.auth_token: str | None = None
         self.redirect_inventory = False
         self.redirect_hits = 0
         self.wrong_model_after_load = False
         self.installed_digest = "0123456789abcdef" * 4
         self.malformed_inventory = False
+        self.omit_lmstudio_instances = False
+        self.omit_lmstudio_instances_after_unload = False
         self.actual_context = 512
         self.slow_inventory = False
+        self.stall_stream = False
         self.stream_disconnected = threading.Event()
 
 
@@ -97,6 +103,16 @@ class ProviderHandler(BaseHTTPRequestHandler):
                 self.send_header("Location", "/redirect-target")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return
+            if self.fixture.stall_inventory_after_unload and self.fixture.unloads:
+                self.fixture.release_inventory_requested.set()
+                threading.Event().wait(4)
+                return
+            if self.fixture.omit_lmstudio_instances or (
+                self.fixture.omit_lmstudio_instances_after_unload
+                and self.fixture.unloads
+            ):
+                self.reply(200, {"models": [{"key": "fixture/model"}]})
                 return
             loaded = list(self.fixture.loaded)
             if self.fixture.pending_release:
@@ -193,6 +209,8 @@ class ProviderHandler(BaseHTTPRequestHandler):
             and body["instance_id"] == "owned-fixture"
         ):
             self.fixture.unloads += 1
+            if self.fixture.disconnect_on_unload:
+                return  # Close without a response; the mutation outcome is unknown.
             if self.fixture.refuse_release:
                 self.reply(503, {"error": "simulated unload failure"})
                 return
@@ -206,6 +224,12 @@ class ProviderHandler(BaseHTTPRequestHandler):
             and body.get("stream") is True
             and body.get("max_tokens") == 256
         ):
+            if self.fixture.stall_stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                threading.Event().wait(4)
+                return
             self.stream_until_disconnect(
                 "text/event-stream",
                 b'data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
@@ -314,6 +338,18 @@ class ProviderProbeTests(unittest.TestCase):
         self.assertEqual(self.status("/test/stream-status"), {"disconnected": True})
         self.assertEqual(self.status(), {"loads": 1, "unloads": 1, "loaded": []})
 
+    def test_observation_deadline_leaves_time_to_release_owned_instance(self):
+        self.server.stall_stream = True
+        result = self.run_probe(
+            extra_args=("--cancel-stream", "--timeout-seconds", "2")
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIn("observation deadline", report["error"])
+        self.assertEqual(report["ownedHandle"], "owned-fixture")
+        self.assertEqual(report["releaseState"], "confirmed")
+        self.assertEqual(self.status(), {"loads": 1, "unloads": 1, "loaded": []})
+
     def test_refused_release_blocks_requested_replacement(self):
         self.server.refuse_release = True
         result = self.run_probe(
@@ -392,25 +428,51 @@ class ProviderProbeTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout)["status"], "FAIL")
                 self.assertEqual(self.status()["loads"], 0)
 
-    def test_execution_and_exclusive_confirmation_are_required_before_mutation(self):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(Path(__file__).with_name("provider_probe.py")),
-                "--provider",
-                "lmstudio",
-                "--url",
-                self.url,
-                "--model",
-                "fixture/model",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=3,
+    def test_missing_lmstudio_residency_blocks_load(self):
+        self.server.omit_lmstudio_instances = True
+        result = self.run_probe()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("invalid shape", json.loads(result.stdout)["error"])
+        self.assertEqual(self.status(), {"loads": 0, "unloads": 0, "loaded": []})
+
+    def test_missing_lmstudio_residency_cannot_confirm_release(self):
+        self.server.omit_lmstudio_instances_after_unload = True
+        result = self.run_probe(
+            extra_args=("--replacement-model", "fixture/replacement")
         )
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(self.status()["loads"], 0)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["releaseState"], "unconfirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
+        self.assertEqual(self.status(), {"loads": 1, "unloads": 1, "loaded": []})
+
+    def test_execution_and_exclusive_confirmation_are_required_before_mutation(self):
+        for flag in ("--execute", "--exclusive-test-window"):
+            with self.subTest(present=flag):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(Path(__file__).with_name("provider_probe.py")),
+                        "--provider",
+                        "lmstudio",
+                        "--url",
+                        self.url,
+                        "--model",
+                        "fixture/model",
+                        flag,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(
+                    "requires --execute and --exclusive-test-window", result.stderr
+                )
+                self.assertEqual(
+                    self.status(), {"loads": 0, "unloads": 0, "loaded": []}
+                )
 
     def test_unapproved_ollama_digest_is_rejected_without_loading(self):
         self.server.installed_digest = "unapproved-digest"
@@ -431,6 +493,15 @@ class ProviderProbeTests(unittest.TestCase):
             },
         )
 
+    def test_malformed_origin_returns_a_redacted_failure_report(self):
+        origin = "http://[invalid-origin"
+        result = self.run_probe(extra_args=("--url", origin))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIn("explicit loopback origin", report["error"])
+        self.assertNotIn(origin, result.stdout + result.stderr)
+        self.assertEqual(self.status(), {"loads": 0, "unloads": 0, "loaded": []})
+
     def test_group_readable_credentials_are_rejected_before_provider_access(self):
         with tempfile.TemporaryDirectory() as directory:
             token = Path(directory) / "token"
@@ -448,25 +519,28 @@ class ProviderProbeTests(unittest.TestCase):
             self.status(), {"loads": 0, "unloads": 0, "loaded": [{"id": "preexisting"}]}
         )
 
-    def test_stale_inventory_blocks_requested_replacement_after_unload_ack(self):
+    def test_stalled_inventory_blocks_requested_replacement_after_unload_ack(self):
         self.server.release_delay = -1
+        self.server.stall_inventory_after_unload = True
         result = self.run_probe(
             extra_args=(
                 "--timeout-seconds",
-                "0.15",
+                "2",
                 "--replacement-model",
                 "fixture/replacement",
             ),
-            deadline=3,
+            deadline=5,
         )
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        report = json.loads(result.stdout)
-        self.assertEqual(report["releaseState"], "unconfirmed")
-        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
+        self.assertTrue(self.server.release_inventory_requested.is_set())
         self.assertEqual(
             self.status(),
             {"loads": 1, "unloads": 1, "loaded": [{"id": "owned-fixture"}]},
         )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIn("observation deadline", report["error"])
+        self.assertEqual(report["releaseState"], "unconfirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
 
     def test_cancellation_and_replacement_require_separate_runs(self):
         result = self.run_probe(
@@ -509,6 +583,21 @@ class ProviderProbeTests(unittest.TestCase):
             result = self.run_probe(extra_args=("--token-file", str(token)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(self.server.auth_token, result.stdout + result.stderr)
+
+    def test_disconnect_during_unload_preserves_recovery_without_retry(self):
+        self.server.disconnect_on_unload = True
+        result = self.run_probe(
+            extra_args=("--replacement-model", "fixture/replacement")
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["ownedHandle"], "owned-fixture")
+        self.assertEqual(report["releaseState"], "unconfirmed")
+        self.assertEqual(report["replacement"]["releaseState"], "not-loaded")
+        self.assertEqual(
+            self.status(),
+            {"loads": 1, "unloads": 1, "loaded": [{"id": "owned-fixture"}]},
+        )
 
     def test_refused_release_fails_with_recoverable_owned_handle(self):
         self.server.refuse_release = True
