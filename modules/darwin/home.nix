@@ -19,8 +19,8 @@ let
 
   ideBasic = import ../templates/app/ide-basic.nix { inherit pkgs config; isHomeManager = true; };
   aiLlmBasic = import ../templates/app/ai-llm-basic.nix { inherit pkgs lib config; isHomeManager = true; };
-  # Consume selected outputs explicitly instead of importing the whole module.
-  # Shell initialization is owned by chezmoi; see templates/app/shells.nix.
+  # Install Fish from this package list without enabling Home Manager's Fish
+  # module. chezmoi owns config.fish and the other shell startup files.
   shells = import ../templates/app/shells.nix { inherit pkgs lib; isHomeManager = true; };
 in
 {
@@ -29,10 +29,6 @@ in
   # users.users.dragosc.{name,home} (see modules/darwin/common.nix) at
   # normal priority; setting them again here would conflict.
   home.stateVersion = "24.11"; # Ensure this matches your installation version
-
-  # Zsh and Bash dotfiles are owned by chezmoi; enabling Home Manager's
-  # Zsh module would generate ~/.zshrc and conflict with that ownership.
-  programs.fish.enable = true;
 
   home.sessionPath = [ "$HOME/.local/bin" ];
 

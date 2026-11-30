@@ -4,6 +4,7 @@ let
   sharedPackages = with pkgs; [
     ghostty
     tmux
+  ] ++ lib.optionals stdenv.hostPlatform.isLinux [
     wl-clipboard
   ];
 in
