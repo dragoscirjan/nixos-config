@@ -9,7 +9,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from owner_fixture import catalog_fixture, digest, seal
+from owner_fixture import CATALOG_V1, catalog_fixture, digest, seal
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,7 @@ class OwnerCliTests(unittest.TestCase):
         run = subprocess.run(
             [
                 sys.executable,
+                "-E",
                 "-B",
                 "-m",
                 "owner.cli",
@@ -66,6 +67,10 @@ class OwnerCliTests(unittest.TestCase):
         self.assertEqual(set(envelope["error"]), {"code", "message", "retryable"})
         self.assertEqual(envelope["error"]["code"], expected)
         return envelope["error"]
+
+    def test_cli_child_ignores_python_safe_path_setting(self):
+        self.env["PYTHONSAFEPATH"] = "1"
+        self.assertEqual(self.run_cli("validate"), {"valid": True})
 
     def test_validate_discover_and_inspect(self):
         self.assertEqual(self.run_cli("validate"), {"valid": True})
@@ -97,15 +102,47 @@ class OwnerCliTests(unittest.TestCase):
             digest("other-template"),
         )
 
-    def test_unrelated_binding_does_not_change_existing_pins(self):
-        second = deepcopy(self.provider["bindings"][0])
-        second.update(
-            resource_id="other-resource", launcher_instance_id="other-instance"
+    def test_frozen_v1_catalog_resolves_literal_revision(self):
+        revision = (
+            "sha256:b080586fdf643fada80360edb4dc51af8b1d642f3c0f7ded421d1b2f0df6c40f"
         )
+        pin = f"fixture-profile@{revision}"
+        profile = self.run_cli("profile", pin, raw=CATALOG_V1.read_bytes())["profile"]
+        self.assertEqual(profile["revision"], revision)
+        self.assertEqual(profile["aliases"], ["fixture"])
+
+    def test_new_binding_can_coexist_with_an_unchanged_old_binding(self):
+        old = self.catalog["aliases"]["fixture"]
+        self.catalog["profiles"].append(deepcopy(self.profile))
+        second = deepcopy(self.provider["bindings"][0])
+        second.update(resource_id="other-resource", launcher_instance_id="18")
         self.provider["bindings"].append(second)
-        self.run_cli("validate")
-        self.provider["bindings"][0]["launcher_instance_id"] = "different-instance"
+        self.profile["execution"]["resource_id"] = "other-resource"
+        self.reseal()
+        self.assertNotEqual(self.catalog["aliases"]["fixture"], old)
+        self.assertEqual(self.run_cli("profile", old)["profile"]["aliases"], [])
+        self.assertEqual(
+            self.run_cli("profile", "fixture")["profile"]["execution"]["resource_id"],
+            "other-resource",
+        )
+        self.provider["bindings"][0]["launcher_instance_id"] = "19"
         self.run_cli("validate", expected="invalid_catalog")
+
+    def test_catalog_launcher_id_is_canonical_decimal_text(self):
+        for invalid in (
+            17,
+            True,
+            "017",
+            "0",
+            "-1",
+            "+17",
+            "fixture-instance",
+            "9223372036854775808",
+        ):
+            with self.subTest(invalid=invalid):
+                self.provider["bindings"][0]["launcher_instance_id"] = invalid
+                self.reseal()
+                self.run_cli("validate", expected="invalid_catalog")
 
     def test_unknown_selection_and_malformed_arguments_are_redacted(self):
         marker = "fixture-redaction-marker"
@@ -252,14 +289,20 @@ class OwnerCliTests(unittest.TestCase):
                 self.run_cli("validate", expected="invalid_catalog")
                 draft[key] = original
 
+    def test_duplicate_member_breaks_an_otherwise_valid_catalog(self):
+        valid = CATALOG_V1.read_bytes()
+        self.assertEqual(self.run_cli("validate", raw=valid), {"valid": True})
+        duplicate = b'{"schema_version":1,' + valid[1:]
+        self.run_cli("validate", raw=duplicate, expected="invalid_catalog")
+
+    def test_one_mib_catalog_limit(self):
+        valid = CATALOG_V1.read_bytes()
+        at_limit = valid.ljust(2**20, b" ")
+        self.assertEqual(self.run_cli("validate", raw=at_limit), {"valid": True})
+        self.run_cli("validate", raw=at_limit + b" ", expected="invalid_catalog")
+
     def test_rejects_bad_json_and_unknown_config_members_without_echo(self):
-        for raw in (
-            b'{"schema_version":1,"schema_version":1}',
-            b'{"fixture-private":NaN}',
-            b"\x80",
-            b"[" * 3000,
-            b" " * (2**20 + 1),
-        ):
+        for raw in (b'{"fixture-private":NaN}', b"\x80", b"[" * 3000):
             self.assertNotIn(
                 "fixture-private",
                 json.dumps(

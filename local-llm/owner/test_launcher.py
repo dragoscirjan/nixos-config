@@ -1,116 +1,223 @@
-"""Deterministic launcher boundary tests; mock transport, no sockets."""
+"""Exercise the observer against a fake loopback peer, never a real launcher."""
 
-import json
+import socketserver
+import threading
 import unittest
-from unittest.mock import patch
+from contextlib import contextmanager, suppress
+from typing import cast
 
 from .launcher import LlamactlObserver
 from .profiles import MAX_JSON_BYTES, OwnerError
 
 
-ENVIRONMENT = {
-    "LOCAL_LLM_LLAMACTL_PORT": "18000",
-    "LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY": "fixture-key",
-}
 VERSION = b"Version: v0.23.1\nCommit: unknown\n"
+INVENTORY = "/api/v1/instances"
+VERSION_PATH = "/api/v1/version"
+FIXTURE_KEY = "fixture-key"
+type ResponseScript = tuple[tuple[float, bytes], ...]
+
+
+def response(body: bytes, headers: bytes | None = None, status: int = 200) -> bytes:
+    if headers is None:
+        headers = f"Content-Length: {len(body)}\r\n".encode("ascii")
+    return (
+        f"HTTP/1.1 {status} Fixture\r\nConnection: close\r\n".encode("ascii")
+        + headers
+        + b"\r\n"
+        + body
+    )
+
+
+class FixtureServer(socketserver.ThreadingTCPServer):
+    def __init__(self, scripts: dict[str, ResponseScript]):
+        super().__init__(("127.0.0.1", 0), FixtureHandler)
+        self.scripts = scripts
+        self.calls: list[tuple[str, str, str | None]] = []
+        self.finished = threading.Event()
+
+
+class FixtureHandler(socketserver.StreamRequestHandler):
+    timeout = 2
+
+    def handle(self):
+        server = cast(FixtureServer, self.server)
+        with suppress(OSError):
+            method, target, _ = self.rfile.readline(512).decode("ascii").split()
+            authorization = None
+            for _ in range(32):
+                line = self.rfile.readline(1024).decode("ascii")
+                if line in ("", "\r\n"):
+                    break
+                if line.lower().startswith("authorization:"):
+                    authorization = line.split(":", 1)[1].strip()
+            server.calls.append((method, target, authorization))
+            for delay, chunk in server.scripts.get(
+                target, ((0, response(b"", status=404)),)
+            ):
+                if server.finished.wait(delay):
+                    break
+                self.wfile.write(chunk)
+
+
+@contextmanager
+def launcher(
+    inventory: bytes,
+    *,
+    version: bytes | None = None,
+    scripts: dict[str, ResponseScript] | None = None,
+):
+    with FixtureServer(
+        {
+            VERSION_PATH: ((0, version if version is not None else response(VERSION)),),
+            INVENTORY: ((0, inventory),),
+        }
+        | (scripts or {})
+    ) as server:
+        worker = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}
+        )
+        worker.start()
+        try:
+            yield (
+                server,
+                {
+                    "LOCAL_LLM_LLAMACTL_PORT": str(server.server_address[1]),
+                    "LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY": FIXTURE_KEY,
+                },
+            )
+        finally:
+            server.finished.set()
+            server.shutdown()
+            worker.join()
 
 
 class LauncherTests(unittest.TestCase):
-    def test_only_reads_trusted_loopback_and_does_not_expose_raw_inventory(self):
-        data = json.dumps(
-            [
-                {"id": "different-instance", "status": "running"},
-                {
-                    "id": "fixture-instance",
-                    "status": "running",
-                    "credentials": "fixture-data",
-                },
-            ]
-        ).encode()
-        with patch("owner.launcher.http.client.HTTPConnection") as connect:
-            connection = connect.return_value
-            response = connection.getresponse.return_value.__enter__.return_value
-            response.status = 200
-            response.read.side_effect = [VERSION, data]
-            self.assertEqual(
-                LlamactlObserver(ENVIRONMENT).state("fixture-instance"), "running"
-            )
-        self.assertEqual(connect.call_count, 2)
-        connect.assert_called_with("127.0.0.1", 18000, timeout=2)
+    def test_numeric_id_is_matched_using_only_fixed_management_gets(self):
+        data = b'[{"id":9,"name":"17","status":"stopped"},{"id":17,"status":"running","credentials":"fixture-private"}]'
+        with launcher(response(data)) as (server, environment):
+            self.assertEqual(LlamactlObserver(environment).state("17"), "running")
         self.assertEqual(
-            [call.args for call in connection.request.call_args_list],
+            server.calls,
             [
-                ("GET", "/api/v1/version"),
-                ("GET", "/api/v1/instances"),
+                ("GET", path, "Bearer " + FIXTURE_KEY)
+                for path in (VERSION_PATH, INVENTORY)
             ],
         )
-        for call in connection.request.call_args_list:
-            self.assertEqual(
-                call.kwargs["headers"], {"Authorization": "Bearer fixture-key"}
-            )
-        self.assertEqual(connection.close.call_count, 2)
 
-    def test_auth_redirect_timeout_and_response_size_use_safe_errors(self):
-        for status, body, code in (
-            (401, b"fixture-private", "forbidden"),
-            (403, b"fixture-private", "forbidden"),
-            (302, b"fixture-private", "provider_unavailable"),
-            (200, b"x" * (MAX_JSON_BYTES + 1), "backend_failure"),
-        ):
-            with (
-                self.subTest(status=status, code=code),
-                patch("owner.launcher.http.client.HTTPConnection") as connect,
-            ):
-                connection = connect.return_value
-                response = connection.getresponse.return_value.__enter__.return_value
-                response.status = status
-                response.read.return_value = body
-                with self.assertRaises(OwnerError) as caught:
-                    LlamactlObserver(ENVIRONMENT).state("fixture-instance")
-                self.assertEqual(caught.exception.code, code)
-                self.assertNotIn("fixture-private", str(caught.exception))
-                connection.request.assert_called_once()
-                connection.close.assert_called_once()
-        with patch("owner.launcher.http.client.HTTPConnection") as connect:
-            connect.return_value.getresponse.side_effect = TimeoutError(
-                "fixture-private"
-            )
-            with self.assertRaises(OwnerError) as caught:
-                LlamactlObserver(ENVIRONMENT).state("fixture-instance")
-            self.assertEqual(caught.exception.code, "deadline_exceeded")
-            self.assertTrue(caught.exception.retryable)
-
-    def test_not_ready_for_unknown_or_missing_instance(self):
-        for reply, state in (
+    def test_absence_and_unsanitized_status_are_distinct(self):
+        for data, state in (
             (b"[]", "absent"),
-            (b'[{"id":"fixture-instance","status":"fixture-private"}]', "unknown"),
+            (b'[{"id":9,"name":"17","status":"running"}]', "absent"),
+            (b'[{"id":17,"status":"fixture-private"}]', "unknown"),
         ):
             with (
                 self.subTest(state=state),
-                patch.object(LlamactlObserver, "_get", side_effect=[VERSION, reply]),
+                launcher(response(data)) as (_, environment),
             ):
-                self.assertEqual(
-                    LlamactlObserver(ENVIRONMENT).state("fixture-instance"), state
-                )
+                self.assertEqual(LlamactlObserver(environment).state("17"), state)
 
-    def test_wrong_version_duplicate_ids_and_malformed_inventory(self):
-        for responses, code in (
-            ([b"Version: v0.0.1\n"], "provider_unavailable"),
+    def test_rejects_malformed_inventory_even_if_a_valid_row_matches(self):
+        for data in (
+            b"[{}]",
+            b"[1]",
+            b"invalid-json",
+            b'[{"id":0}]',
+            b'[{"id":-1}]',
+            b'[{"id":"17"}]',
+            b'[{"id":true}]',
+            b'[{"id":17.0}]',
+            b'[{"id":9223372036854775808}]',
+            b'[{"id":17,"status":"running"},{}]',
+        ):
+            with self.subTest(data=data), launcher(response(data)) as (_, environment):
+                with self.assertRaises(OwnerError) as caught:
+                    LlamactlObserver(environment).state("17")
+                self.assertEqual(caught.exception.code, "backend_failure")
+
+    def test_duplicate_requested_id_is_ambiguous(self):
+        with launcher(response(b'[{"id":17,"status":"running"},{"id":17}]')) as (
+            _,
+            environment,
+        ):
+            with self.assertRaises(OwnerError) as caught:
+                LlamactlObserver(environment).state("17")
+            self.assertEqual(caught.exception.code, "resource_conflict")
+
+    def test_denial_redirect_wrong_version_and_size_do_not_fetch_inventory(self):
+        for wire, code in (
+            (response(b"fixture-private", status=401), "forbidden"),
+            (response(b"fixture-private", status=403), "forbidden"),
             (
-                [VERSION, b'[{"id":"fixture-instance"},{"id":"fixture-instance"}]'],
-                "resource_conflict",
+                response(
+                    b"fixture-private",
+                    b"Location: https://fixture.invalid/\r\n",
+                    status=302,
+                ),
+                "provider_unavailable",
             ),
-            ([VERSION, b"[1]"], "backend_failure"),
-            ([VERSION, b"invalid-json"], "backend_failure"),
+            (response(b"Version: v0.0.1\n"), "provider_unavailable"),
+            (response(b"x" * (MAX_JSON_BYTES + 1)), "backend_failure"),
+            (response(b"x" * (MAX_JSON_BYTES + 1), b""), "backend_failure"),
         ):
             with (
                 self.subTest(code=code),
-                patch.object(LlamactlObserver, "_get", side_effect=responses) as get,
+                launcher(response(b"[]"), version=wire) as (server, environment),
             ):
                 with self.assertRaises(OwnerError) as caught:
-                    LlamactlObserver(ENVIRONMENT).state("fixture-instance")
+                    LlamactlObserver(environment).state("17")
                 self.assertEqual(caught.exception.code, code)
-                self.assertEqual(get.call_count, len(responses))
+                self.assertNotIn("fixture-private", str(caught.exception))
+                self.assertEqual([path for _, path, _ in server.calls], [VERSION_PATH])
+
+    def test_complete_fixed_close_delimited_and_chunked_bodies(self):
+        for wire in (
+            response(b"[]"),
+            response(b"[]", b""),
+            response(b"2\r\n[]\r\n0\r\n\r\n", b"Transfer-Encoding: chunked\r\n"),
+        ):
+            with self.subTest(wire=wire), launcher(wire) as (_, environment):
+                self.assertEqual(LlamactlObserver(environment).state("17"), "absent")
+
+    def test_rejects_truncated_fixed_length_body_even_if_its_json_is_valid(self):
+        with launcher(response(b"[]", b"Content-Length: 64\r\n")) as (_, environment):
+            with self.assertRaises(OwnerError) as caught:
+                LlamactlObserver(environment).state("17")
+            self.assertEqual(caught.exception.code, "backend_failure")
+
+    def test_observation_deadline_is_shared_by_both_gets(self):
+        scripts = {
+            VERSION_PATH: (
+                (0, response(b"", f"Content-Length: {len(VERSION)}\r\n".encode())),
+                (1.2, VERSION),
+            ),
+            INVENTORY: ((0, response(b"", b"Content-Length: 2\r\n")), (1.2, b"[]")),
+        }
+        with launcher(response(b"[]"), scripts=scripts) as (server, environment):
+            with self.assertRaises(OwnerError) as caught:
+                LlamactlObserver(environment).state("17")
+            self.assertEqual(caught.exception.code, "deadline_exceeded")
+            self.assertTrue(caught.exception.retryable)
+            self.assertEqual(
+                [path for _, path, _ in server.calls], [VERSION_PATH, INVENTORY]
+            )
+
+    def test_slow_header_progress_does_not_reset_deadline(self):
+        script = (
+            (0, b"HTTP/1.1 200 OK\r\n"),
+            (0.6, b"X-One: fixture\r\n"),
+            (0.6, b"X-Two: fixture\r\n"),
+            (0.6, b"X-Three: fixture\r\n"),
+            (0.6, b"\r\n" + VERSION),
+        )
+        with launcher(response(b"[]"), scripts={VERSION_PATH: script}) as (
+            server,
+            environment,
+        ):
+            with self.assertRaises(OwnerError) as caught:
+                LlamactlObserver(environment).state("17")
+            self.assertEqual(caught.exception.code, "deadline_exceeded")
+            self.assertTrue(caught.exception.retryable)
+            self.assertEqual([path for _, path, _ in server.calls], [VERSION_PATH])
 
     def test_no_connection_for_invalid_environment(self):
         for override, code in (
@@ -122,9 +229,9 @@ class LauncherTests(unittest.TestCase):
         ):
             with (
                 self.subTest(code=code),
-                patch("owner.launcher.http.client.HTTPConnection") as connect,
+                launcher(response(b"[]")) as (server, environment),
             ):
                 with self.assertRaises(OwnerError) as caught:
-                    LlamactlObserver(ENVIRONMENT | override).state("fixture-instance")
+                    LlamactlObserver(environment | override).state("17")
                 self.assertEqual(caught.exception.code, code)
-                connect.assert_not_called()
+                self.assertEqual(server.calls, [])

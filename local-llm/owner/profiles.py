@@ -36,6 +36,7 @@ PROVIDERS = {
     "openai-compatible",
 }
 LAUNCHER_VERSION = "v0.23.1"
+MAX_LAUNCHER_ID = 2**63 - 1
 REF = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,95}")
 PUBLISHER_REPO = re.compile(
@@ -221,7 +222,12 @@ def _provider(value: object) -> tuple[str, JsonObject]:
             # Native shared applications are externally managed under ADR 0001.
             if ownership != "managed-provider" or kind in {"llmstudio", "ollama"}:
                 raise _invalid("launcher binding ownership")
-            _match(instance, REF, "launcher instance id")
+            if (
+                not isinstance(instance, str)
+                or not re.fullmatch(r"[1-9][0-9]{0,18}", instance)
+                or int(instance) > MAX_LAUNCHER_ID
+            ):
+                raise _invalid("launcher instance id")
     return provider_id, row
 
 
