@@ -1,0 +1,270 @@
+{
+  "kind": "weightless-native-launcher-qualification",
+  "platform": "linux",
+  "release": "v0.23.1",
+  "binaryCommitReported": "unknown",
+  "modelsLoaded": false,
+  "checks": [
+    "management/inference separation and running-only permission",
+    "custom backend assigned port, target readiness and model routing",
+    "unsupported protocol is passed through, not silently translated",
+    "no-evict key cannot start at configured capacity",
+    "automatic switch stops owned prior backend",
+    "simultaneous administrative starts investigated with weightless fixtures",
+    "busy switch drains the active request before owned fixture replacement",
+    "stream client disconnect reaches the fixture backend",
+    "controller restart observed while original orphan is still unreconciled",
+    "configuration persistence after controlled orphan cleanup",
+    "configured startup autoload observed without an inference request",
+    "explicit backend restart API replaces the owned fixture identity",
+    "simultaneous non-evicting inference-triggered starts investigated",
+    "graceful launcher shutdown stops its managed backend",
+    "unregistered sentinel preserved across starts, switches, crash and shutdown"
+  ],
+  "verifiedLimitations": [
+    "management start bypasses max_running_instances=1",
+    "launcher does not serialize concurrent generations for one instance",
+    "launcher crash can leave an owned backend alive; authoritative reconciliation required"
+  ],
+  "scenarios": {
+    "simultaneous_admin_starts": {
+      "configuredCapacity": 1,
+      "observedRunning": 2,
+      "policySatisfied": false
+    },
+    "busy_switch": {
+      "strategy": "drain",
+      "waitedWhilePriorActive": true,
+      "replacementStartedBeforeRelease": false,
+      "priorShutdownRecordedBeforeReplacementStarted": true,
+      "priorProcessAbsentAfterSwitch": true
+    },
+    "orphan_restart": {
+      "orphanReachableBeforeRestart": true,
+      "newControllerObserved": true,
+      "orphanReachableAfterRestart": true,
+      "catalogNamesBeforeHarnessRecovery": [
+        "alpha",
+        "beta"
+      ],
+      "catalogRunningBeforeHarnessRecovery": 0,
+      "harnessRecoveryAfterRestartObservation": true
+    },
+    "startup_autoload": {
+      "backendStarted": true,
+      "inferenceRequestsBeforeObservation": 0
+    },
+    "backend_restart": {
+      "identityChanged": true,
+      "assignedPortPreserved": true,
+      "replyAfterRestart": true
+    },
+    "simultaneous_on_demand_starts": {
+      "requestsAttempted": 2,
+      "outcomes": [
+        {
+          "instance": "race-one",
+          "outcome": "completed"
+        },
+        {
+          "instance": "race-two",
+          "outcome": "rejected",
+          "details": "POST /v1/chat/completions: expected 200, received 503: cannot start instance, maximum number of instances reached"
+        }
+      ],
+      "sampledMaximumRunning": 1,
+      "capacitySatisfiedInSamples": true,
+      "measurement": "sampled controller-reported running status, not real weight allocation"
+    }
+  },
+  "status": "probe-passed-framework-decision-pending",
+  "finalMacQualification": "pending",
+  "cleanupErrors": [],
+  "completedAt": "2026-11-29T17:14:07.508169+00:00",
+  "repositoryHeadAtExecution": "f60231c6f5db5dd504ddd33a6d30937588f94d33",
+  "sourceSha256": {
+    "local-llm/tests/lifecycle_fixture.py": "dabb65aeb688e0d480efbd263cfc9aa055ef45bc1d94c83a4d36875385a5e765",
+    "local-llm/tests/lifecycle_probe.py": "1f770a1ee81b1c76d6186ad9fd942123ff4e51904a07e21782e22102c50c4af0",
+    "local-llm/tests/test_lifecycle.py": "b07f4a3ec15724615c010405e99036e30455d7d836b1a74b5b79e86db48845cc",
+    "local-llm/tests/check_lifecycle_acceptance.py": "554694556ea03296125d214b97005aaf8023c71d983361188729f16e3980b5a4"
+  },
+  "providerContractEvidence": {
+    "kind": "first-party-loopback-http-doubles",
+    "testsPassed": 18,
+    "nativeProviderRuns": 0,
+    "nativeMacRuns": 0,
+    "sourceSha256": {
+      "local-llm/tests/provider_probe.py": "f8b9cbb5a7810109fab767baac8073c12ef3e63eb7a84164e4f40512cd05b2cb",
+      "local-llm/tests/test_provider_probe.py": "7a46dcb27d340b687c6de8865f26ec4a86443c7d34bcc34f9bb7eeb94ecdb24d"
+    }
+  },
+  "schemaVersion": 2,
+  "inspectedSourceRevision": "aaacae15c42bd6a07534ac9950983e8e128e47c0",
+  "releaseArchiveSha256": "3a26bf7f27b6da4ba7bbbe9b82e32c0c69c524137f441cb420fce86c916d964d",
+  "previousEvidenceCommit": "f60231c6f5db5dd504ddd33a6d30937588f94d33",
+  "repositoryStateAtExecution": "uncommitted review fixes on the existing feature branch",
+  "approvedPublicTestSeams": [
+    "qualification CLI",
+    "fixture HTTP API",
+    "provider REST APIs"
+  ],
+  "validation": {
+    "deterministicTestsPassed": 34,
+    "providerContractTestsPassed": 18,
+    "nativeCliAcceptanceTestsPassed": 6,
+    "nixEvaluationChecksPassed": 47,
+    "nixFlakeCheck": "passed; offline, no build, no lock write",
+    "pythonSyntax": "passed",
+    "ruffFormatAndDefaultLint": "passed",
+    "extraSecurityScan": {
+      "S603": 6,
+      "S310": 1,
+      "S104": 1,
+      "S105": 1,
+      "disposition": "reviewed; no suppressions; not a clean security scan"
+    },
+    "skillsInventory": "existing pinned skills@1.7.4; Pi/OpenCode routes present; no fetch/install",
+    "freshHarnessReload": "not exercised",
+    "unavailableTools": [
+      "pyright",
+      "bandit",
+      "jscpd",
+      "shfmt",
+      "markdownlint",
+      "mdformat"
+    ]
+  },
+  "nativeProviderQualification": "pending owner execution on Mac; HTTP doubles do not certify native behavior",
+  "ownerArchitectureDecision": "D07 ADR Proposed; explicit owner go/no-go pending",
+  "proofBoundaries": [
+    "no real weights loaded",
+    "no real provider lifecycle run",
+    "no Mac execution",
+    "no independent GPU-memory-release measurement",
+    "no production admission/reconciliation implementation"
+  ],
+  "tddRedGreenCycles": [
+    {
+      "scope": "provider",
+      "behavior": "LM Studio installed-model load/unload",
+      "red": "missing CLI lifecycle capability",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "inventory-confirmed delayed release",
+      "red": "unload acknowledgment was treated as sufficient",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "Ollama local preload/identity/retention/unload",
+      "red": "missing Ollama lifecycle observation",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "refused-release recovery metadata",
+      "red": "failed release lacked a structured unconfirmed ownership record",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "private token-file authentication",
+      "red": "authenticated provider operation was unavailable",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "redirect rejection",
+      "red": "redirect silently changed the requested route",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "model/handle attribution",
+      "red": "a handle listed under another model authorized unload",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "nonregular credential file",
+      "red": "credential FIFO blocked before regular-file validation",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "strict inventory ingress",
+      "red": "malformed model rows escaped structured CLI failure",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "observed Ollama retention",
+      "red": "result discarded expiry/context/reported-memory observations",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "effective LM Studio context",
+      "red": "mismatched applied context was reported as success",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "provider",
+      "behavior": "hard observation deadline",
+      "red": "trickling response exceeded socket timeout and overall budget",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "simultaneous administrative starts",
+      "red": "missing simultaneous-start scenario",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "busy drain and ordered fixture shutdown",
+      "red": "missing busy-switch investigation; immediate-refusal assumption was rejected by native evidence",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "restart before orphan cleanup",
+      "red": "harness cleanup preceded new-controller orphan observation",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "startup restoration without new inference",
+      "red": "cold on-demand setting was not a startup instruction; persisted-running auto-restart precondition was needed",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "explicit instance restart",
+      "red": "missing explicit backend-restart scenario",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "simultaneous inference-triggered starts",
+      "red": "manual override did not investigate the automatic-start race",
+      "green": "targeted public-interface test passed; final suites passed"
+    },
+    {
+      "scope": "launcher",
+      "behavior": "independent post-switch process absence",
+      "red": "fixture shutdown marker had been mislabeled as an independently measured OS-exit timestamp",
+      "green": "targeted public-interface test passed; final suites passed"
+    }
+  ],
+  "additionalCoverageOnly": [
+    "pre-existing LM Studio allocation preservation",
+    "stale release deadline",
+    "explicit execution/exclusive-window flags",
+    "unapproved Ollama digest",
+    "pre-existing Ollama allocation preservation",
+    "group-readable credential refusal"
+  ]
+}

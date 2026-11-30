@@ -134,11 +134,11 @@ Local-only requires a certified local execution route and verified provider conf
 
 ## 8. Nix, host consumers and storage ownership
 
-This documentation change alters no flake outputs, packages or services. Later integration must preserve the following inspected boundaries:
+The opt-in qualification outputs do not activate a controller or change host services. Later integration must preserve the following boundaries:
 
 | Path | Current role and constraint |
 |---|---|
-| `flake.nix` | Owns inputs, package sets, `x86_64-linux` / `aarch64-darwin` outputs and module arguments. No controller package or qualification environment is currently declared. |
+| `flake.nix` | Owns inputs, package sets and module arguments. Both `x86_64-linux` and `aarch64-darwin` declare an opt-in `local-llm-qualification` shell and a `llamactl-qualification` package. These qualification outputs do not install or activate a controller on any host. |
 | `modules/templates/app/ai-llm-basic.nix` | Branches on `isHomeManager`; provides koboldcpp, llama-cpp, ollama and whisper-cpp plus conditional Linux GPU packages. Its NixOS branch already enables `services.ollama`. Its Home Manager branch supplies packages, storage variables and GGUF-directory activation, not an Ollama service declaration. |
 | `modules/templates/app/ai-llm.nix` | Adds LM Studio and imports the basic template when consumed as a module. |
 | `modules/darwin/home.nix` | Manually consumes basic-template packages, session variables and directory activation, plus the extended template's packages. Importing the latter as a function does not recursively merge its `imports`. Preserve these explicit exports. |
@@ -185,7 +185,7 @@ The qualification protocol must:
 
 ## 10. T01 review gate and downstream handoff
 
-The owner approved T01 on 29 November 2026 after reviewing the plain-language contract and initial safety rule. The reviewed starting point was PR #32 at commit `6e26bac1be27bc4ec82b1cac79dc96f0ff4d2c89`, with the single-API clarification and safety-policy approval recorded in this revision. R01–R09 map to planned checks, and later decisions retain their owners and gates. #16 remains open while the documentation PR awaits merge; approval does not mark any runtime test passed.
+The owner approved T01 on 29 November 2026 after reviewing the plain-language contract and initial safety rule. The reviewed starting point was PR #32 at commit `6e26bac1be27bc4ec82b1cac79dc96f0ff4d2c89`, with the single-API clarification and safety-policy approval recorded in this revision. R01–R09 map to planned checks, and later decisions retain their owners and gates. The owner subsequently merged PR #32 and #16 was closed as completed. That specification approval does not mark any runtime test passed; separately authorized #17 work is described in the qualification guide.
 
 T02 consumes the approved scope to prepare a Nix-managed qualification environment. T03 qualifies launcher/admission/adapter architecture. T04–T08 implement profiles, CLI and lifecycle/provider integration. T09–T11 qualify model families and acceleration. T12 completes Nix integration; T13 verifies private access and cross-provider behavior; T14 completes operator evidence and handover. The corresponding issues are #17–#29. Technical approval does not authorize any of these executions automatically.
 

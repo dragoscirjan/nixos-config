@@ -5,6 +5,10 @@ result-*
 # Ignore automatically generated direnv output
 .direnv
 
+# Python development environment
+.venv/
+__pycache__/
+
 # NodeJs
 node_modules/
 .web_stash.db

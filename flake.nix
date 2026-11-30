@@ -45,6 +45,15 @@
       };
       linuxPkgs = pkgsFor linuxSystem;
       darwinPkgs = pkgsFor darwinSystem;
+      qualificationFor = pkgs: import ./modules/templates/dev/local-llm-qualification.nix {
+        inherit pkgs;
+        launcher = pkgs.callPackage ./packages/llamactl { };
+        nixpkgsRevision = nixpkgs.rev;
+      };
+      qualificationEnvironments = {
+        "${linuxSystem}" = qualificationFor linuxPkgs;
+        "${darwinSystem}" = qualificationFor darwinPkgs;
+      };
       elegantGrubThemeSource = inputs.elegant-grub2-themes.packages.${linuxSystem}.default;
       installSynergy = pkgs: pkgs.writeShellScriptBin "install-synergy" ''
         exec ${pkgs.bash}/bin/bash ${./install-synergy.sh} ${synergyVersion} "$@"
@@ -131,11 +140,34 @@
         };
       };
 
+      devShells = nixpkgs.lib.mapAttrs
+        (_: qualification: {
+          local-llm-qualification = qualification.shell;
+        })
+        qualificationEnvironments;
+
+      checks = nixpkgs.lib.mapAttrs
+        (_: qualification: {
+          local-llm-qualification = qualification.check;
+        })
+        qualificationEnvironments;
+
       packages = {
-        "${linuxSystem}".install-synergy = installSynergy linuxPkgs;
-        "${darwinSystem}".install-synergy = installSynergy darwinPkgs;
+        "${linuxSystem}" = {
+          install-synergy = installSynergy linuxPkgs;
+          llamactl-qualification = qualificationEnvironments.${linuxSystem}.launcher;
+        };
+        "${darwinSystem}" = {
+          install-synergy = installSynergy darwinPkgs;
+          llamactl-qualification = qualificationEnvironments.${darwinSystem}.launcher;
+        };
       };
 
       lib.synergyVersion = synergyVersion;
+      lib.localLlmQualification = nixpkgs.lib.mapAttrs
+        (_: qualification: {
+          inherit (qualification) inventory tests;
+        })
+        qualificationEnvironments;
     };
 }

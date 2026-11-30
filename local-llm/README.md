@@ -1,6 +1,6 @@
 # Local LLMs: one interface, several native engines
 
-**Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** No software, weights, network service, or Nix configuration has been installed or applied by this documentation work.
+**Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** The research itself installed no software or weights and applied no system configuration. Later owner-approved implementation and Linux test evidence are recorded in the qualification guide below.
 
 ## Start with the approved T01 contract
 
@@ -13,6 +13,14 @@ For the agreed owner-first initiative [#15](https://github.com/dragoscirjan/nixo
 **The owner approved the contract and initial safety rule: one large model loaded and one answer generated at a time.** Use one API address and select a model; which application runs it is an internal setup choice. The approval record is in [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32). No model/provider tuple is certified. The initial release covers GLM-5.3-Flash, Ripple-65B and explicitly selected Qwen3-Coder-Next; friends/browser work is deferred. llamactl is a candidate to qualify, not a selected framework. These documents do not authorize implementation, model downloads, live qualification or activation.
 
 The older recommendations below and in the research reports are preserved as historical alternatives. In particular, LiteLLM/Open WebUI and additional models are not mandatory components or scope of the agreed initial release. Use the decision record to distinguish agreed scope from proposals.
+
+## Prepare the qualification environment
+
+[#17](https://github.com/dragoscirjan/nixos-config/issues/17) adds an optional, pinned test shell and dependency report. Follow the [qualification guide](qualification.md) to inspect them without installing or starting tools. After separate approval and owner tool provisioning, one short Linux Gemma request passed and its owned server stopped; see the [smoke-test evidence](evidence/linux-gemma4-smoke.json). This is not the common CLI/API or final Mac M5 qualification. Additional acquisition and runtime work still need their own scope.
+
+## Continue launcher and lifecycle qualification
+
+The owner combined #17 and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in PR #33 and the existing branch. The [lifecycle guide](lifecycle.md) describes the local fixture tests, six opt-in native CLI acceptance cases and provider boundaries. The [Linux launcher evidence](evidence/linux-launcher-lifecycle.json) records 15 weightless observations and three admission/recovery limitations, including expanded concurrent-start, busy-switch and orphan-restart investigations. The [Mac M5 results](evidence/mac-m5-launcher-and-provider.md) record six passing launcher fixture cases, exclusive load/release and streaming cancellation for LM Studio and Ollama, and a controlled failure that blocked replacement for each provider. Shared ownership is not qualified. The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md), not production approval.
 
 ## Earlier research recommendation (not a selected architecture)
 
@@ -55,9 +63,9 @@ Sizes are decimal GB of files, **not runtime memory or tested performance**. Sou
 
 ## Scope and owner preferences
 
-- **Capacity target: the owner's stated 128 GB Mac.** Exact chip/GPU details remain unverified; they are not a blocker for this research and no chip-specific speed estimate is assumed.
+- **Capacity target: Apple M5 Max with 128 GiB of unified memory.** This does not establish the memory fit or speed of any model.
 - Workloads: coding/agents, chat/reasoning, personal devices, and possible private sharing with friends.
 - GLM remains in scope regardless of cloud catalogue labels. The owner reports a local run; its exact downloaded artifact and runtime are not yet identified.
 - Qwen-model avoidance is a selection preference, not a verified training-data provenance guarantee. Other publishers can use Qwen-generated synthetic data.
 - No official Qwen 4 release was verified in the inspected official catalogues. `qwen4_exp` is an internal architecture name used by **Qwen3.8-Flash-Next**; it is not proof of a separately released Qwen 4 product.
-- Compatibility findings distinguish publisher documentation, source support, artifact availability, and user reports. **No inference, quality, throughput, or multi-user tests were performed here.**
+- Compatibility research distinguishes publisher documentation, source support, artifact availability, and user reports. The later Linux smoke fixture confirms one short reply only; it does not certify quality, throughput, long context, multi-user behavior or any Mac model/provider tuple.

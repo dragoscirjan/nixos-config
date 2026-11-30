@@ -1,0 +1,83 @@
+[settings]
+auto_install = false
+task_run_auto_install = false
+
+[tasks.validate]
+description = "Run static checks, model-free tests, and no-build offline Nix evaluation"
+run = ["mise run check", "mise run test", "mise run check:nix"]
+
+[tasks.check]
+description = "Run non-mutating Python and Bash checks"
+run = ["mise run check:python", "mise run check:shell"]
+
+[tasks."check:nix"]
+description = "Evaluate the current flake without building, network fetches, or lock updates"
+run = "nix flake check --no-build --no-write-lock-file --offline"
+
+[tasks."check:env"]
+description = "Check the locked environment without changing it"
+run = '''
+uv --no-config sync --check --locked --offline --no-managed-python --no-python-downloads --no-build --no-install-project || {
+  printf '%s\n' 'Development environment is missing or stale; run mise run deps:sync explicitly.' >&2
+  exit 1
+}
+'''
+
+[tasks."deps:sync"]
+description = "Explicitly install the locked Python development dependencies"
+run = "uv --no-config sync --locked --no-managed-python --no-python-downloads --no-build --no-install-project"
+
+[tasks."check:shell"]
+description = "Syntax-check Bash scripts without executing them (Bash 4+)"
+run = '''
+bash -c 'test "${BASH_VERSINFO[0]}" -ge 4' || { printf '%s\n' 'Nix-provided Bash 4+ is required.' >&2; exit 1; }
+for script in ./*.sh scripts/*.sh; do
+  [ -f "$script" ] || continue
+  bash -n "$script" || exit "$?"
+done
+'''
+
+[tasks."deps:audit"]
+description = "Explicitly audit installed dev packages; requires public vulnerability-service access"
+depends = ["check:env"]
+run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads pip-audit --progress-spinner off"
+
+[tasks."check:security"]
+description = "Report Bandit findings without suppression or executing scanned code"
+depends = ["check:env"]
+run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads bandit --recursive --format json fix.py libvirt local-llm/tests tests"
+
+[tasks."check:types"]
+description = "Report first-party Python type diagnostics with the existing Nix Node"
+depends = ["check:env"]
+run = '''
+command -v node >/dev/null 2>&1 || { printf '%s\n' 'Nix-provided Node is required; no Node runtime will be installed.' >&2; exit 1; }
+PYRIGHT_PYTHON_GLOBAL_NODE=on PYRIGHT_PYTHON_NODEJS_WHEEL=off uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads pyright --outputjson fix.py libvirt local-llm/tests tests
+'''
+
+[tasks."check:python"]
+description = "Check formatting and default lint across first-party Python only"
+depends = ["check:env"]
+run = [
+  "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads ruff format --check fix.py libvirt local-llm/tests tests",
+  "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads ruff check fix.py libvirt local-llm/tests tests",
+]
+
+[tasks.test]
+description = "Run all first-party unit and workflow tests; no VM or model launches"
+run = ["mise run test:libvirt", "mise run test:local-llm", "mise run test:workflow"]
+
+[tasks."test:workflow"]
+description = "Test the real mise/uv CLI workflow offline in temporary environments"
+depends = ["check:env"]
+run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads python -B -m unittest discover -s tests"
+
+[tasks."test:local-llm"]
+description = "Run loopback contract tests without native providers or weights"
+depends = ["check:env"]
+run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads python -B -m unittest discover -s local-llm/tests -p 'test_*.py'"
+
+[tasks."test:libvirt"]
+description = "Run VM unit tests without launching a VM"
+depends = ["check:env"]
+run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads python -B -m unittest discover -s libvirt/tests"
