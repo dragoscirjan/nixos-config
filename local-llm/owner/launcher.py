@@ -62,12 +62,17 @@ def _managed_json(
     with connection.getresponse() as response:
         _remaining(deadline)
         size = response.length
-        if response.status != 200 or (size is not None and size > MAX_JSON_BYTES):
+        loading = path == "/health" and response.status == 503
+        if (response.status != 200 and not loading) or (
+            size is not None and size > MAX_JSON_BYTES
+        ):
             raise ValueError
         data = response.read(MAX_JSON_BYTES + 1)
         _remaining(deadline)
-        if size is not None and len(data) != size:
+        if len(data) > MAX_JSON_BYTES or (size is not None and len(data) != size):
             raise ValueError
+        if loading:
+            raise OwnerError("not_ready", "The managed server is still loading.")
         return decode_json(data)
 
 
