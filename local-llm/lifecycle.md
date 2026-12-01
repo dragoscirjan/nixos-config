@@ -167,6 +167,25 @@ Fixture SHA-256: [`test_llamactl_driver.py`](tests/test_llamactl_driver.py) `600
 
 The pinned [instance schema](https://github.com/lordmathis/llamactl/blob/aaacae15c42bd6a07534ac9950983e8e128e47c0/pkg/instance/instance.go) and [handlers](https://github.com/lordmathis/llamactl/blob/aaacae15c42bd6a07534ac9950983e8e128e47c0/pkg/server/handlers_instances.go) expose instance state, not the proof needed to establish process group ownership and release. A real `LocalProcessEvidence` provider must validate the executable and effective arguments, record dispatch intent durably, attest the exact owned allocation, and independently prove release across restart. The driver assumes exclusive management; its checks cannot make a separate read and POST atomic against an independent writer. No production evidence provider, engine profile, or native smoke test is included here. Do not register this on a real host with a fixture or with HTTP state as evidence.
 
+### Verify macOS process observations without a model
+
+On macOS with Python 3.13 and the system `/usr/sbin/lsof`, run this opt-in check from the repository root. It starts only first-party, throwaway Python processes and loopback listeners in separate process groups. It uses no `llamactl`, native engine, weights, credentials, or system configuration changes.
+
+```sh
+python3.13 -B -m unittest discover -s local-llm/tests -p check_host_process_evidence.py
+```
+
+Observed on arm64 macOS `26.5` (Darwin `25.5.0`) with Python `3.13.13`: both cases passed in five consecutive runs. The test read process birth time, UID, group, and executable path through macOS `libproc` and checked listener ownership with `lsof`.
+
+| Acceptance IDs | Expected and observed |
+|---|---|
+| `A10/A16/A18` | The test-owned leader exited while its listener child survived. A fresh guard and fixture driver reopened the journal and blocked replacement until the group was gone and the old endpoint no longer accepted connections. The unrelated listener survived. |
+| `A10/A18` | A synthetic stale record pointed at the unrelated listener but had the wrong process birth time. Stop failed closed; both the actual owned listener and the unrelated listener remained running. The test did not force PID reuse. |
+
+Fixture SHA-256: [`check_host_process_evidence.py`](tests/check_host_process_evidence.py) `72c04885ce945692dd7d4f7da5e0cae3714379fdb490aed1f52dd3e909f23712`; [`host_process_fixture.py`](tests/host_process_fixture.py) `ea4a11367a1123aa132bfb080cbb91401bf49aaa93765e9bd368c292bec742b3`; [`process_probe.py`](owner/process_probe.py) `d5ae85435a583cc91a2a7bef62ec08a16008332347b8dd32038d4aa88207d47b`.
+
+This is host evidence for the fixture only. It models controller reopen with fresh objects, not a crash of a live `llamactl` controller. It does not account for work that escapes the test group, pending launches, executable digests, GPU memory, or durable ownership across a host reboot. Do not register these probes as a production `LocalProcessEvidence` provider.
+
 ## D07 decision and limits
 
 The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llamactl` for launching and routing owned backends, tested exclusive provider management only, and no ownership of shared or ambiguous allocations. The Linux and Mac observations show why explicit provider adapters and authoritative admission/reconciliation are still necessary before production. Do not stack launchers or build a replacement numerical engine without a demonstrated requirement.
