@@ -1,4 +1,4 @@
-"""Read-only boundary to the qualified llamactl management surface."""
+"""Read-only probes for llamactl management and managed-server readiness."""
 
 import http.client
 import re
@@ -53,6 +53,60 @@ class _DeadlineConnection(http.client.HTTPConnection):
         self.sock = sock  # The connection owns cleanup even if connect fails.
         sock.settimeout(_remaining(self._deadline))
         sock.connect((self.host, self.port))
+
+
+def _managed_json(
+    connection: _DeadlineConnection, path: str, deadline: float
+) -> object:
+    connection.request("GET", path)
+    with connection.getresponse() as response:
+        _remaining(deadline)
+        size = response.length
+        if response.status != 200 or (size is not None and size > MAX_JSON_BYTES):
+            raise ValueError
+        data = response.read(MAX_JSON_BYTES + 1)
+        _remaining(deadline)
+        if size is not None and len(data) != size:
+            raise ValueError
+        return decode_json(data)
+
+
+def verify_managed_server_model(
+    *, port: int, expected_model_id: str, deadline: float
+) -> None:
+    """Check readiness and exact served ID on an already verified owned endpoint.
+
+    This is a single loopback probe for a single-model server. The caller must
+    bind the endpoint and expected served ID to the pinned launch definition;
+    an HTTP model ID does not attest to the artifact, engine, or ownership.
+    """
+    if type(port) is not int or not 1 <= port <= 65535 or not expected_model_id:
+        raise ValueError("Invalid managed-server probe configuration.")
+    connection = _DeadlineConnection(port, deadline)
+    try:
+        health = _managed_json(connection, "/health", deadline)
+        if not isinstance(health, dict) or health.get("status") != "ok":
+            raise OwnerError("not_ready", "The managed server is not ready.")
+        models = _managed_json(connection, "/v1/models", deadline)
+        rows = models.get("data") if isinstance(models, dict) else None
+        if (
+            not isinstance(rows, list)
+            or len(rows) != 1
+            or not isinstance(rows[0], dict)
+            or rows[0].get("id") != expected_model_id
+        ):
+            raise OwnerError(
+                "backend_failure",
+                "The managed server did not report the expected model.",
+            )
+    except TimeoutError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError):
+        raise OwnerError(
+            "backend_failure", "The managed server readiness probe failed."
+        ) from None
+    finally:
+        connection.close()
 
 
 def _invalid_inventory() -> OwnerError:
