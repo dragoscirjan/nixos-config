@@ -119,6 +119,18 @@ The following native API facts were reviewed on 29 November 2026. The public pag
 
 The adapters must not download/pull a missing model, change quantization/context/expert settings or select another provider to hide failure. Source-level protocol support is not translation or real-provider capability evidence. Native local-only configuration, model identity, cancellation and resource accounting still need their exact provider tests.
 
+## T06: Verify the served model before admission
+
+For [#21](https://github.com/dragoscirjan/nixos-config/issues/21), run the weightless readiness check from the repository root with Python 3.13:
+
+```sh
+python3.13 -B -m unittest discover -s local-llm/tests -p test_managed_readiness.py
+```
+
+Observed on Python `3.13.13`: one test passed. For `A08/A09`, the test expected a healthy server reporting `wrong-model` to be rejected and a healthy server reporting `fixture-target` to be admitted. The guard returned `backend_failure` for the wrong model and blocked inference with `resource_conflict`; the matching model permitted the fixture adapter's synthetic stream. The fixture has no engine or weights. SHA-256: [`test_managed_readiness.py`](tests/test_managed_readiness.py) `14dbfe8f84e0d36b1189c55888acbd32d36e61ec1b9fe3a6b14e3928a4913c17`; [`lifecycle_fixture.py`](tests/lifecycle_fixture.py) `dabb65aeb688e0d480efbd263cfc9aa055ef45bc1d94c83a4d36875385a5e765`.
+
+The probe requires `/health` to report `ok` and `/v1/models` to list exactly the expected served ID on the assigned loopback port. A future adapter must bind the port and expected ID to the pinned launch definition and verify ownership before probing. The reported ID does not prove which weights, configuration, or engine are running. This check is not wired into production, does not verify HTTP inference or release, and does not qualify any native runtime.
+
 ## D07 decision and limits
 
 The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llamactl` for launching and routing owned backends, tested exclusive provider management only, and no ownership of shared or ambiguous allocations. The Linux and Mac observations show why explicit provider adapters and authoritative admission/reconciliation are still necessary before production. Do not stack launchers or build a replacement numerical engine without a demonstrated requirement.
