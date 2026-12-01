@@ -239,7 +239,7 @@ def _binding(provider: JsonObject, resource_id: object) -> JsonObject:
     raise _invalid("unknown execution resource")
 
 
-def _limits(value: object) -> None:
+def _limits(value: object) -> tuple[int, int]:
     row = _object(
         value,
         "limits",
@@ -247,12 +247,14 @@ def _limits(value: object) -> None:
     )
     context = _number(row["context_tokens"], "context tokens", 2**31 - 1, 2)
     _number(row["output_tokens"], "output tokens", context - 1)
-    for key in ("startup_ms", "request_ms", "release_ms"):
-        _number(row[key], key, 2**31 - 1)
+    startup_ms = _number(row["startup_ms"], "startup_ms", 2**31 - 1)
+    _number(row["request_ms"], "request_ms", 2**31 - 1)
+    release_ms = _number(row["release_ms"], "release_ms", 2**31 - 1)
     _number(row["queue_ms"], "queue_ms", 2**31 - 1, 0)
     _number(row["generation_concurrency"], "generation concurrency", 1)
     _number(row["memory_bytes"], "memory bytes", 2**63 - 1)
     _refs(row, "policy_ref test_ref")
+    return startup_ms, release_ms
 
 
 def _qualification(value: object, enabled: bool) -> str:
@@ -334,6 +336,9 @@ class Profile:
     launcher_instance_id: str | None
     tier: str
     enabled: bool
+    ownership: str
+    startup_ms: int
+    release_ms: int
     _encoded: bytes
 
     @property
@@ -359,6 +364,16 @@ class Profile:
                 "qualification",
             )
         } | {"pin": self.pin, "readiness": "unknown", "actual_execution": None}
+
+    def generation_limits(self) -> tuple[int, int, int]:
+        """Return context tokens, output tokens and request milliseconds."""
+        row: JsonObject = json.loads(self._encoded)
+        limits = _object(row["limits"], "limits")
+        return (
+            _number(limits["context_tokens"], "context tokens", 2**31 - 1, 2),
+            _number(limits["output_tokens"], "output tokens", 2**31 - 1),
+            _number(limits["request_ms"], "request milliseconds", 2**31 - 1),
+        )
 
     def require_launchable(self) -> None:
         if not self.enabled or self.tier != "certified":
@@ -417,7 +432,8 @@ def _profile(value: object, providers: dict[str, JsonObject]) -> Profile:
     ):
         raise _invalid("provider runtime or mode compatibility")
     instance = binding["launcher_instance_id"]
-    _limits(row["limits"])
+    ownership = _choice(binding["ownership"], OWNERSHIP, "ownership")
+    startup_ms, release_ms = _limits(row["limits"])
     tier = _qualification(row["qualification"], enabled)
     _capabilities(row["capabilities"], tier)
     storage = _object(row["storage"], "storage", "model_store_ref state_ref cache_ref")
@@ -438,6 +454,9 @@ def _profile(value: object, providers: dict[str, JsonObject]) -> Profile:
         instance if isinstance(instance, str) else None,
         tier,
         enabled,
+        ownership,
+        startup_ms,
+        release_ms,
         _canonical(row),
     )
 

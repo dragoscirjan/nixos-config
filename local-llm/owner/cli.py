@@ -10,6 +10,7 @@ from typing import NoReturn
 
 from .launcher import LlamactlObserver
 from .profiles import Catalog, JsonObject, OwnerError, SCHEMA_VERSION
+from .runtime import RuntimeGuard
 
 
 PROFILE_COMMANDS = {
@@ -43,10 +44,11 @@ def dispatch(
     *,
     feature: str | None = None,
     observe: Callable[[str], str] | None = None,
+    runtime: RuntimeGuard | None = None,
 ) -> JsonObject:
-    """Return the same machine-readable result in-process and at the CLI boundary."""
+    """Dispatch owner commands. Only trusted owner setup may supply the runtime."""
     try:
-        result = _dispatch(catalog, command, selection, feature, observe)
+        result = _dispatch(catalog, command, selection, feature, observe, runtime)
     except OwnerError as error:
         return error_envelope(error)
     return {"schema_version": SCHEMA_VERSION, "ok": True, "result": result}
@@ -58,6 +60,7 @@ def _dispatch(
     selection: str | None,
     feature: str | None,
     observe: Callable[[str], str] | None,
+    runtime: RuntimeGuard | None,
 ) -> JsonObject:
     if (command == "check-feature") != (feature is not None):
         raise OwnerError("invalid_request", "Specify a feature only for check-feature.")
@@ -87,11 +90,21 @@ def _dispatch(
     if command in LIFECYCLE_COMMANDS:
         if command != "stop":
             profile.require_launchable()
-        # Raw management writes bypass the authoritative guard (ADR 0001).
-        raise OwnerError(
-            "admission_denied",
-            "Lifecycle operations require the authoritative admission guard.",
+        if runtime is None:
+            # Standalone inspection never opens a raw management write path.
+            raise OwnerError(
+                "admission_denied",
+                "Lifecycle operations require the authoritative admission guard.",
+            )
+        if command == "stop":
+            runtime.stop(profile.pin)
+            return {"profile_pin": profile.pin, "state": "inactive"}
+        allocation = (
+            runtime.start(profile.pin)
+            if command == "start"
+            else runtime.switch(profile.pin)
         )
+        return {"profile_pin": allocation.profile_pin, "state": "ready"}
     state = "unobserved"
     if observe is not None:
         if profile.launcher_instance_id is None:
@@ -113,8 +126,7 @@ def _dispatch(
         result["findings"] = [
             "launcher_state_is_not_model_readiness",
             "actual_execution_not_verified",
-            "authoritative_admission_not_connected",
-        ]
+        ] + (["authoritative_admission_not_connected"] if runtime is None else [])
     return result
 
 
@@ -154,7 +166,9 @@ def _observe(instance_id: str) -> str:
     return LlamactlObserver(os.environ).state(instance_id)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None, *, runtime: RuntimeGuard | None = None
+) -> int:
     try:
         args = _parser().parse_args(argv)
         result = dispatch(
@@ -163,6 +177,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             getattr(args, "selection", None),
             feature=getattr(args, "feature", None),
             observe=_observe if getattr(args, "observe", False) else None,
+            runtime=runtime,
         )
     except OwnerError as error:
         result = error_envelope(error)
