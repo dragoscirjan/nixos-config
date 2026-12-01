@@ -131,6 +131,26 @@ Observed on Python `3.13.13`: one test passed. For `A08/A09`, the test expected 
 
 The probe requires `/health` to report `ok` and `/v1/models` to list exactly the expected served ID on the assigned loopback port. A future adapter must bind the port and expected ID to the pinned launch definition and verify ownership before probing. The reported ID does not prove which weights, configuration, or engine are running. This check is not wired into production, does not verify HTTP inference or release, and does not qualify any native runtime.
 
+### Verify managed launch and release with a fixture
+
+Run this test before registering a real foreground launcher driver. It uses disposable, weightless loopback servers and starts no native engine:
+
+```sh
+python3.13 -B -m unittest discover -s local-llm/tests -p test_managed_lifecycle.py
+```
+
+Observed on Python `3.13.13`: all three cases passed. This is partial evidence for [#21](https://github.com/dragoscirjan/nixos-config/issues/21), not native backend qualification.
+
+| Acceptance IDs | Expected and observed |
+|---|---|
+| `A09/A10/A17` | A server that returns HTTP `503` while loading is not admitted on that reply. The original start waits and succeeds after the pinned served model becomes ready. |
+| `A10/A16` | A stop reply that leaves the old server live does not allow replacement. `switch` and `startup` return `resource_conflict` until release is confirmed; `switch` then admits the new profile. |
+| `A09/A18` | When ownership can no longer be verified after a successful HTTP probe, start reports `backend_failure`. Recovery reports `resource_conflict` because absence is not confirmed. |
+
+Fixture SHA-256: [`test_managed_lifecycle.py`](tests/test_managed_lifecycle.py) `2d2731a7230c977d6c4b54457d1e4084d4747021046a5a9f1386ac368019e3e4`; [`lifecycle_fixture.py`](tests/lifecycle_fixture.py) `dabb65aeb688e0d480efbd263cfc9aa055ef45bc1d94c83a4d36875385a5e765`; [catalog data](tests/fixtures/owner-catalog-v1.json) `27e93fa8c4a3fd2146e649c4b1ca8e2125311c977a2c9ab63295dd40735c9bfb`.
+
+[`ManagedForegroundAdapter`](owner/managed.py) is the `RuntimeGuard` adapter for this lifecycle. It needs a trusted driver that dispatches only approved launches, verifies the owned operation and port, revalidates ownership before stopping, and separately proves release even after a controller restart. Neither a missing inventory entry nor a successful stop reply proves release. The adapter does not wire a real launcher or support inference, attached ownership, or a retained engine pool. Those paths must not be enabled without their own implementation and evidence.
+
 ## D07 decision and limits
 
 The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llamactl` for launching and routing owned backends, tested exclusive provider management only, and no ownership of shared or ambiguous allocations. The Linux and Mac observations show why explicit provider adapters and authoritative admission/reconciliation are still necessary before production. Do not stack launchers or build a replacement numerical engine without a demonstrated requirement.
