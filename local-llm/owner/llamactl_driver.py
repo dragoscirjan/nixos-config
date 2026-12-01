@@ -12,6 +12,9 @@ from .managed import OwnedServer
 from .profiles import OwnerError, Profile, decode_json
 
 
+_INACTIVE_STATES = frozenset({"stopped", "failed"})
+
+
 @dataclass(frozen=True, slots=True)
 class LlamactlBinding:
     """An approved instance name and fingerprint of its exact wire options."""
@@ -141,14 +144,14 @@ class LlamactlForegroundDriver:
         if profile.pin not in self._bindings:
             return False
         return (
-            self._checked(profile, deadline).status == "stopped"
+            self._checked(profile, deadline).status in _INACTIVE_STATES
             and self._evidence.can_admit(profile, deadline) is True
         )
 
     def launch(self, profile: Profile, operation_id: str, deadline: float) -> None:
         instance = self._checked(profile, deadline)
         if (
-            instance.status != "stopped"
+            instance.status not in _INACTIVE_STATES
             or self._evidence.can_admit(profile, deadline) is not True
         ):
             raise _unverified()
@@ -191,7 +194,7 @@ class LlamactlForegroundDriver:
         self, profile: Profile, operation_id: str, handle: str | None, deadline: float
     ) -> bool:
         return (
-            self._checked(profile, deadline).status == "stopped"
+            self._checked(profile, deadline).status in _INACTIVE_STATES
             and self._evidence.confirm_absent(profile, operation_id, handle, deadline)
             is True
         )

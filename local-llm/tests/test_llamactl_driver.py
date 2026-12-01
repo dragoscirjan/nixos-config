@@ -39,6 +39,7 @@ class LauncherDouble:
             "docker_enabled": False,
         }
         self.version = LAUNCHER_VERSION
+        self.admission_granted = True
         self.drift_after_intent = False
         self.observations_before_drift: int | None = None
         self.status = "stopped"
@@ -120,7 +121,7 @@ class LauncherDouble:
         }
 
     def can_admit(self, profile: Profile, deadline: float) -> bool:
-        return self.owned is None
+        return self.admission_granted and self.owned is None
 
     def record_intent(
         self, profile: Profile, operation_id: str, deadline: float
@@ -149,6 +150,33 @@ class LauncherDouble:
 
 
 class LlamactlDriverTests(unittest.TestCase):
+    def test_failed_instance_requires_admission_evidence_before_start(self):
+        catalog, pin, _ = certified_catalog()
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            launcher = LauncherDouble(cleanup, root)
+            launcher.status = "failed"
+            launcher.admission_granted = False
+            binding = LlamactlBinding(
+                "managed-fixture", options_digest(launcher.options)
+            )
+            driver = LlamactlForegroundDriver(
+                launcher.management_env(), {pin: binding}, launcher
+            )
+            adapter = ManagedForegroundAdapter(driver, {pin: "fixture-target"})
+            guard = RuntimeGuard(
+                root, catalog, {("fixture-provider", "fixture-resource"): adapter}
+            )
+
+            with self.assertRaises(OwnerError) as denied:
+                guard.start(pin)
+            self.assertEqual(denied.exception.code, "admission_denied")
+            self.assertEqual(launcher.actions, [])
+
+            launcher.admission_granted = True
+            self.assertEqual(guard.start(pin).profile_pin, pin)
+            self.assertEqual(launcher.actions, ["start"])
+
     def test_options_changed_after_intent_do_not_reach_the_start_route(self):
         catalog, pin, _ = certified_catalog()
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
@@ -192,6 +220,36 @@ class LlamactlDriverTests(unittest.TestCase):
             with self.assertRaises(OwnerError) as denied:
                 guard.stop(pin)
             self.assertEqual(denied.exception.code, "backend_failure")
+            self.assertEqual(launcher.actions, ["start"])
+
+    def test_failed_instance_keeps_reservation_until_release_is_confirmed(self):
+        catalog, pin, _ = certified_catalog()
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            launcher = LauncherDouble(cleanup, root)
+            binding = LlamactlBinding(
+                "managed-fixture", options_digest(launcher.options)
+            )
+            driver = LlamactlForegroundDriver(
+                launcher.management_env(), {pin: binding}, launcher
+            )
+            adapter = ManagedForegroundAdapter(driver, {pin: "fixture-target"})
+            guard = RuntimeGuard(
+                root, catalog, {("fixture-provider", "fixture-resource"): adapter}
+            )
+
+            guard.start(pin)
+            launcher.status = "failed"
+            with self.assertRaises(OwnerError) as pending:
+                guard.startup()
+            self.assertEqual(pending.exception.code, "resource_conflict")
+            with self.assertRaises(OwnerError) as denied:
+                guard.start(pin)
+            self.assertEqual(denied.exception.code, "resource_conflict")
+
+            launcher.backend.shutdown()
+            launcher.owned = None
+            self.assertIsNone(guard.startup())
             self.assertEqual(launcher.actions, ["start"])
 
     def test_management_stop_does_not_clear_a_still_owned_allocation(self):
