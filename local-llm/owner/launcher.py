@@ -1,4 +1,4 @@
-"""Read-only probes for llamactl management and managed-server readiness."""
+"""Bounded loopback transport for llamactl management and managed readiness."""
 
 import http.client
 import re
@@ -132,7 +132,7 @@ def _incomplete_response() -> OwnerError:
     )
 
 
-class LlamactlObserver:
+class _LlamactlHttp:
     def __init__(self, environment: Mapping[str, str]):
         port = environment.get("LOCAL_LLM_LLAMACTL_PORT", "")
         key = environment.get("LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY", "")
@@ -147,11 +147,11 @@ class LlamactlObserver:
         self._port = int(port)
         self._key = key
 
-    def _get(self, path: str, deadline: float) -> bytes:
+    def _request(self, method: str, path: str, deadline: float) -> bytes:
         connection = _DeadlineConnection(self._port, deadline)
         try:
             connection.request(
-                "GET", path, headers={"Authorization": "Bearer " + self._key}
+                method, path, headers={"Authorization": "Bearer " + self._key}
             )
             with connection.getresponse() as response:
                 _remaining(deadline)
@@ -188,20 +188,26 @@ class LlamactlObserver:
         finally:
             connection.close()
 
+    def _verify_version(self, deadline: float) -> None:
+        response = self._request("GET", "/api/v1/version", deadline)
+        if (
+            response.split(b"\n", 1)[0].decode("ascii")
+            != f"Version: {LAUNCHER_VERSION}"
+        ):
+            raise OwnerError(
+                "provider_unavailable",
+                "Launcher version does not match the reviewed boundary.",
+            )
+
+
+class LlamactlObserver(_LlamactlHttp):
+    """Read-only launcher observation for the owner CLI."""
+
     def state(self, instance_id: str) -> str:
         deadline = monotonic() + OBSERVATION_SECONDS
         try:
-            version = (
-                self._get("/api/v1/version", deadline)
-                .split(b"\n", 1)[0]
-                .decode("ascii")
-            )
-            if version != f"Version: {LAUNCHER_VERSION}":
-                raise OwnerError(
-                    "provider_unavailable",
-                    "Launcher version does not match the reviewed boundary.",
-                )
-            instances = decode_json(self._get("/api/v1/instances", deadline))
+            self._verify_version(deadline)
+            instances = decode_json(self._request("GET", "/api/v1/instances", deadline))
         except ValueError:
             raise OwnerError(
                 "backend_failure", "Launcher returned invalid observation data."

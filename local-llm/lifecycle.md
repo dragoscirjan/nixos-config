@@ -151,6 +151,22 @@ Fixture SHA-256: [`test_managed_lifecycle.py`](tests/test_managed_lifecycle.py) 
 
 [`ManagedForegroundAdapter`](owner/managed.py) is the `RuntimeGuard` adapter for this lifecycle. It needs a trusted driver that dispatches only approved launches, verifies the owned operation and port, revalidates ownership before stopping, and separately proves release even after a controller restart. Neither a missing inventory entry nor a successful stop reply proves release. The adapter does not wire a real launcher or support inference, attached ownership, or a retained engine pool. Those paths must not be enabled without their own implementation and evidence.
 
+### Verify the llamactl management driver
+
+From the repository root, exercise the `v0.23.1` management contract with a local HTTP double and a weightless backend:
+
+```sh
+python3.13 -B -m unittest discover -s local-llm/tests -p test_llamactl_driver.py
+```
+
+Observed on Python `3.13.13`: all three cases passed. For `A10/A17/A18`, changing the pinned options after launch intent or during stop verification produced `backend_failure` without dispatching the affected action. For `A16/A18`, a successful stop response and a `stopped` inventory entry did not free the reservation while fixture evidence still showed an owned allocation. Recovery returned `resource_conflict` until the fixture independently confirmed release.
+
+Fixture SHA-256: [`test_llamactl_driver.py`](tests/test_llamactl_driver.py) `3c92d737d6c7f335dbd4781bd76d15e0754a05b911699d7c8c0c30cb9b36e18a`; [`lifecycle_fixture.py`](tests/lifecycle_fixture.py) `dabb65aeb688e0d480efbd263cfc9aa055ef45bc1d94c83a4d36875385a5e765`; [catalog data](tests/fixtures/owner-catalog-v1.json) `27e93fa8c4a3fd2146e649c4b1ca8e2125311c977a2c9ab63295dd40735c9bfb`.
+
+[`LlamactlForegroundDriver`](owner/llamactl_driver.py) uses the authenticated, bounded loopback management transport. It accepts a preconfigured custom instance with a fixed loopback port and explicit `docker_enabled: false`, `auto_restart: false`, `on_demand_start: false`, and `idle_timeout: 0`. Bind its approved instance name and an `options_digest` of the reviewed wire options to the exact profile pin. Do not copy a live reply into that policy without verifying the expected configuration. The driver also checks the instance ID from the catalog before start or stop.
+
+The pinned [instance schema](https://github.com/lordmathis/llamactl/blob/aaacae15c42bd6a07534ac9950983e8e128e47c0/pkg/instance/instance.go) and [handlers](https://github.com/lordmathis/llamactl/blob/aaacae15c42bd6a07534ac9950983e8e128e47c0/pkg/server/handlers_instances.go) expose instance state, not the proof needed to establish process group ownership and release. A real `LocalProcessEvidence` provider must validate the executable and effective arguments, record dispatch intent durably, attest the exact owned allocation, and independently prove release across restart. The driver assumes exclusive management; its checks cannot make a separate read and POST atomic against an independent writer. No production evidence provider, engine profile, or native smoke test is included here. Do not register this on a real host with a fixture or with HTTP state as evidence.
+
 ## D07 decision and limits
 
 The owner gave a [conditional go for D07](adr-0001-launcher-boundary.md): `llamactl` for launching and routing owned backends, tested exclusive provider management only, and no ownership of shared or ambiguous allocations. The Linux and Mac observations show why explicit provider adapters and authoritative admission/reconciliation are still necessary before production. Do not stack launchers or build a replacement numerical engine without a demonstrated requirement.
