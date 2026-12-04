@@ -3,9 +3,10 @@
 import http.client
 import re
 import socket
-from collections.abc import Buffer, Mapping
+from collections.abc import Buffer, Callable, Mapping
 from time import monotonic
 
+from .credentials import bearer_headers
 from .profiles import (
     LAUNCHER_VERSION,
     MAX_JSON_BYTES,
@@ -44,21 +45,34 @@ class _DeadlineSocket(socket.socket):
 
 
 class _DeadlineConnection(http.client.HTTPConnection):
-    def __init__(self, port: int, deadline: float):
+    def __init__(
+        self, port: int, deadline: float, *, verify: Callable[[], bool] | None = None
+    ):
         super().__init__("127.0.0.1", port)
         self._deadline = deadline
+        self._verify = verify
 
     def connect(self) -> None:
         sock = _DeadlineSocket(self._deadline)
         self.sock = sock  # The connection owns cleanup even if connect fails.
         sock.settimeout(_remaining(self._deadline))
         sock.connect((self.host, self.port))
+        # An established TCP stream cannot be retargeted by later port reuse.
+        # Check the qualified fixed listener again before sending any HTTP bytes.
+        if self._verify is not None and self._verify() is not True:
+            raise OwnerError(
+                "backend_failure", "The connected endpoint could not be verified."
+            )
+        sock.settimeout(_remaining(self._deadline))
 
 
 def _managed_json(
-    connection: _DeadlineConnection, path: str, deadline: float
+    connection: _DeadlineConnection,
+    path: str,
+    deadline: float,
+    headers: Mapping[str, str],
 ) -> object:
-    connection.request("GET", path)
+    connection.request("GET", path, headers=headers)
     with connection.getresponse() as response:
         _remaining(deadline)
         size = response.length
@@ -77,9 +91,14 @@ def _managed_json(
 
 
 def verify_managed_server_model(
-    *, port: int, expected_model_id: str, deadline: float
+    *,
+    port: int,
+    expected_model_id: str,
+    deadline: float,
+    bearer_token: str | None = None,
+    verify: Callable[[], bool] | None = None,
 ) -> None:
-    """Check readiness and exact served ID on an already verified owned endpoint.
+    """Check readiness and exact served ID on an independently verified endpoint.
 
     This is a single loopback probe for a single-model server. The caller must
     bind the endpoint and expected served ID to the pinned launch definition;
@@ -87,12 +106,13 @@ def verify_managed_server_model(
     """
     if type(port) is not int or not 1 <= port <= 65535 or not expected_model_id:
         raise ValueError("Invalid managed-server probe configuration.")
-    connection = _DeadlineConnection(port, deadline)
+    headers = bearer_headers(bearer_token)
+    connection = _DeadlineConnection(port, deadline, verify=verify)
     try:
-        health = _managed_json(connection, "/health", deadline)
+        health = _managed_json(connection, "/health", deadline, headers)
         if not isinstance(health, dict) or health.get("status") != "ok":
             raise OwnerError("not_ready", "The managed server is not ready.")
-        models = _managed_json(connection, "/v1/models", deadline)
+        models = _managed_json(connection, "/v1/models", deadline, headers)
         rows = models.get("data") if isinstance(models, dict) else None
         if (
             not isinstance(rows, list)
@@ -133,7 +153,12 @@ def _incomplete_response() -> OwnerError:
 
 
 class _LlamactlHttp:
-    def __init__(self, environment: Mapping[str, str]):
+    def __init__(
+        self,
+        environment: Mapping[str, str],
+        *,
+        verify: Callable[[float], bool] | None = None,
+    ):
         port = environment.get("LOCAL_LLM_LLAMACTL_PORT", "")
         key = environment.get("LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY", "")
         if not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,512}={0,2}", key):
@@ -146,13 +171,24 @@ class _LlamactlHttp:
             )
         self._port = int(port)
         self._key = key
+        self._verify_endpoint = verify
 
-    def _request(self, method: str, path: str, deadline: float) -> bytes:
-        connection = _DeadlineConnection(self._port, deadline)
+    def _request(
+        self, method: str, path: str, deadline: float, *, body: bytes | None = None
+    ) -> bytes:
+        verify = self._verify_endpoint
+        connection = _DeadlineConnection(
+            self._port,
+            deadline,
+            verify=(lambda: verify(deadline)) if verify is not None else None,
+        )
         try:
-            connection.request(
-                method, path, headers={"Authorization": "Bearer " + self._key}
-            )
+            headers = {"Authorization": "Bearer " + self._key}
+            if body is not None:
+                if len(body) > MAX_JSON_BYTES:
+                    raise _oversized_response()
+                headers["Content-Type"] = "application/json"
+            connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
                 _remaining(deadline)
                 if response.status in (401, 403):

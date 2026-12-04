@@ -167,6 +167,13 @@ def _provider_call[T](operation: Callable[[float], T], deadline: float) -> T:
         raise OwnerError(
             "deadline_exceeded", "The provider deadline expired."
         ) from None
+    except OwnerError as error:
+        # Preserve the structured contract, never arbitrary backend diagnostics.
+        raise OwnerError(
+            error.code,
+            "The provider operation was rejected.",
+            retryable=error.retryable,
+        ) from None
     except Exception:
         raise OwnerError("backend_failure", "The provider operation failed.") from None
     if monotonic() >= deadline:
@@ -435,6 +442,21 @@ class RuntimeGuard:
                 current.profile.pin != profile.pin or current.phase != "ready"
             ):
                 raise _busy()
+            if current is None:
+                # Explicit autoload may warm the approved model so its native
+                # renderer exists. Token/context rejection still precedes generation.
+                self._start(profile, adapter, deadline=deadline, cancelled=cancelled)
+                current = self._read()
+                if current is None:
+                    raise _invalid_state()
+            # Native rendering may itself allocate memory. Bind and admit the
+            # warm allocation before counting; recheck both before dispatch.
+            handle = current.handle
+            if handle is None or not self._idle(current, adapter, deadline):
+                raise OwnerError(
+                    "not_ready", "The selected allocation is not verified idle."
+                )
+            self._require_generation_admission(adapter, profile, handle, deadline)
             tokens = _provider_call(
                 lambda end: adapter.rendered_tokens(profile, request, end), deadline
             )
@@ -447,31 +469,30 @@ class RuntimeGuard:
                     "The rendered request exceeds the profile limits or is unsupported.",
                 )
             _check_cancelled(cancelled)
-            if current is None:
-                self._start(profile, adapter, deadline=deadline, cancelled=cancelled)
-                current = self._read()
-                if current is None:
-                    raise _invalid_state()
-            _check_cancelled(cancelled)
-            handle = current.handle
-            if handle is None or not self._idle(current, adapter, deadline):
+            if not self._idle(current, adapter, deadline):
                 raise OwnerError(
                     "not_ready", "The selected allocation is not verified idle."
                 )
-            if (
-                _provider_call(
-                    lambda end: adapter.can_generate(profile, handle, end), deadline
-                )
-                is not True
-            ):
-                raise OwnerError(
-                    "admission_denied",
-                    "The adapter could not establish safe generation headroom.",
-                )
+            self._require_generation_admission(adapter, profile, handle, deadline)
             _check_cancelled(cancelled)
             active = replace(current, phase="busy", generation_id=uuid4().hex)
             self._record(active)
             yield from self._stream(active, adapter, request, cancelled, deadline)
+
+    @staticmethod
+    def _require_generation_admission(
+        adapter: ProviderAdapter, profile: Profile, handle: str, deadline: float
+    ) -> None:
+        if (
+            _provider_call(
+                lambda end: adapter.can_generate(profile, handle, end), deadline
+            )
+            is not True
+        ):
+            raise OwnerError(
+                "admission_denied",
+                "The adapter could not establish safe generation headroom.",
+            )
 
     def _stream(
         self,
