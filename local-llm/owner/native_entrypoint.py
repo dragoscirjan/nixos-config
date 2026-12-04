@@ -41,12 +41,19 @@ class _VerifiedEngine:
     def __init__(self, engine: NativeEngine, verify: Callable[[], bool]) -> None:
         self._engine = engine
         self._verify = verify
-        self.ready = engine.ready
+        self._ready = engine.ready is True
         self._check()
 
+    @property
+    def ready(self) -> bool:
+        if self._ready and (
+            self._engine.ready is not True or self._verify() is not True
+        ):
+            self._ready = False
+        return self._ready
+
     def _check(self) -> None:
-        if not self.ready or self._engine.ready is not True or not self._verify():
-            self.ready = False
+        if not self.ready:
             raise _denied()
 
     def prepare(self, payload: dict) -> NativePrompt:

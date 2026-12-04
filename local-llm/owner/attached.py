@@ -88,16 +88,20 @@ class DarwinAttachedEvidence:
         self, profile: Profile, handle: str | None, deadline: float
     ) -> bool:
         binding = self.binding
+        boot = self._host.boot_session()
+        # The handle binds the old boot. A known current boot need not be that
+        # old boot to prove absence, but cannot change during the probes.
         return (
             profile.pin == binding.profile_pin
             and profile.ownership == "attached-provider"
             and handle == binding.handle
-            and self._host.boot_session() == binding.boot_session
+            and bool(boot)
             and self._host.pid_absent(binding.process.pid) is True
             and self._host.group_absent(binding.process.pgid) is True
             and self._host.port_free(binding.port, deadline) is True
             and self._host.pid_absent(binding.process.pid) is True
             and self._host.group_absent(binding.process.pgid) is True
+            and self._host.boot_session() == boot
         )
 
 

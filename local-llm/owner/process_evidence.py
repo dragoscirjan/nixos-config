@@ -605,6 +605,16 @@ class DarwinLocalProcessEvidence:
         except (OwnerError, OSError, ValueError, TypeError, KeyError):
             return False
 
+    def readiness_matches(
+        self, profile: Profile, endpoint: tuple[int, str | None] | None
+    ) -> bool:
+        definition = self._definition
+        return (
+            profile.pin == definition.profile_pin
+            and bool(definition.api_key_file)
+            and endpoint == (definition.port, definition.api_key_file)
+        )
+
     def can_admit(self, profile: Profile, deadline: float) -> bool:
         with self._store.locked(deadline):
             if not self._clean(self._read(profile), profile, deadline):
@@ -723,12 +733,16 @@ class DarwinLocalProcessEvidence:
         with self._store.locked(deadline):
             row = self._read(profile)
             record = row["operations"].get(operation_id)
-            if record is None or (
-                handle is not None
-                and (
-                    record["leader"] is None
-                    or handle != _handle(operation_id, record["leader"])
+            if record is None:
+                # No configure or launch mutation precedes durable journal intent.
+                return (
+                    handle is None
+                    and _OPERATION.fullmatch(operation_id) is not None
+                    and self._host.port_free(self._definition.port, deadline) is True
                 )
+            if handle is not None and (
+                record["leader"] is None
+                or handle != _handle(operation_id, record["leader"])
             ):
                 return False
             # Fence before checking absence. The entrypoint holds this same lock

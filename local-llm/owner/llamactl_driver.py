@@ -125,6 +125,17 @@ class LlamactlForegroundDriver:
             else None,
         )
 
+    def readiness_matches(
+        self, profile: Profile, endpoint: tuple[int, str | None] | None
+    ) -> bool:
+        binding = self._bindings.get(profile.pin)
+        if binding is None:
+            return False
+        if not binding.operation_fenced:
+            return True
+        matches = getattr(self._evidence, "readiness_matches", None)
+        return matches is not None and matches(profile, endpoint) is True
+
     def _checked(self, profile: Profile, deadline: float) -> _Instance:
         binding = self._bindings.get(profile.pin)
         if (

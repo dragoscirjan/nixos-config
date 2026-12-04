@@ -144,9 +144,23 @@ class ManagedForegroundAdapter:
             )
         return True
 
+    def _readiness_bound(self, profile: Profile, model_id: str) -> bool:
+        matches = getattr(self._launcher, "readiness_matches", None)
+        if matches is None:
+            return True
+        inference = self._inference.get(profile.pin)
+        endpoint = (
+            inference.readiness_endpoint
+            if inference is not None and inference.model_id == model_id
+            else None
+        )
+        return matches(profile, endpoint) is True
+
     def can_admit(self, profile: Profile, deadline: float) -> bool:
+        model_id = self._model_id(profile)
         return (
-            self._model_id(profile) is not None
+            model_id is not None
+            and self._readiness_bound(profile, model_id)
             and self._launcher.can_admit(profile, deadline) is True
         )
 
@@ -160,6 +174,10 @@ class ManagedForegroundAdapter:
         model_id = self._model_id(profile)
         if model_id is None:
             raise _unsupported()
+        if not self._readiness_bound(profile, model_id):
+            raise OwnerError(
+                "admission_denied", "Authenticated readiness is not bound."
+            )
         if cancelled():
             raise InterruptedError
         self._launcher.launch(profile, operation_id, deadline)
@@ -278,6 +296,12 @@ class ManagedForegroundAdapter:
             and server.handle == handle
             and self._generation_admission is not None
             and self._generation_admission(profile, server, deadline) is True
+            and self._inference[profile.pin].generation_available(
+                handle,
+                deadline,
+                verify=lambda: self._generation_server(profile, deadline) == server,
+            )
+            is True
         )
 
     def rendered_tokens(

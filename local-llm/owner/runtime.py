@@ -506,14 +506,18 @@ class RuntimeGuard:
         if handle is None or generation_id is None:
             raise _invalid_state()
         stream: Generator[bytes, None, None] | None = None
-        try:
+        dispatched = False
+
+        def dispatch(end: float) -> Generator[bytes, None, None]:
+            nonlocal dispatched
             _check_cancelled(cancelled)
-            stream = _provider_call(
-                lambda end: adapter.generate(
-                    active.profile, handle, generation_id, request, cancelled, end
-                ),
-                deadline,
+            dispatched = True
+            return adapter.generate(
+                active.profile, handle, generation_id, request, cancelled, end
             )
+
+        try:
+            stream = _provider_call(dispatch, deadline)
             while True:
                 _check_cancelled(cancelled)
                 chunk = _provider_call(lambda end: next(stream, None), deadline)
@@ -530,6 +534,10 @@ class RuntimeGuard:
             if not idle:
                 raise _busy()
         except BaseException as failure:
+            if not dispatched:
+                # No provider call could have started work under this reservation.
+                self._mark_idle(active)
+                raise
             # GeneratorExit and interruptions must clean up just like provider errors.
             confirmed = self._cancel(active, adapter, stream)
             if isinstance(failure, OwnerError) and cancelled():

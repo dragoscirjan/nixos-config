@@ -56,6 +56,21 @@ class FencedNativeChat(LlamaCppChat):
                 raise OwnerError("backend_failure", "Invalid native error response.")
             raise self._native_error(row["owner_error"])
 
+    def generation_available(
+        self, handle: str, deadline: float, *, verify: Callable[[], bool]
+    ) -> bool:
+        row = self._json("GET", "/owner/capacity", deadline, verify=verify)
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"allocation", "available"}
+            or row["allocation"] != handle
+            or type(row["available"]) is not bool
+        ):
+            raise OwnerError(
+                "backend_failure", "Invalid native lease capacity evidence."
+            )
+        return row["available"]
+
     def _generation_headers(self, handle: str, generation_id: str) -> dict[str, str]:
         return {"X-Owner-Allocation": handle, "X-Owner-Generation": generation_id}
 

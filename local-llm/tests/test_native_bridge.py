@@ -21,7 +21,13 @@ from test_runtime_guard import certified_catalog
 
 from owner.fenced_chat import FencedNativeChat
 from owner.managed import ManagedForegroundAdapter
-from owner.native_bridge import NativeBridge, NativeChunk, NativeEngine, NativePrompt
+from owner.native_bridge import (
+    NativeBridge,
+    NativeChunk,
+    NativeEngine,
+    NativePrompt,
+    _WireSocket,
+)
 from owner.native_mlx import MLXLMEngine, MLXVLMEngine
 from owner.native_omlx import OMLXEngine
 from owner.native_vendor import LMStudioMLXLMEngine, LMStudioMLXVLMEngine
@@ -202,6 +208,29 @@ class NativeBridgeTests(unittest.TestCase):
             )
             self.assertEqual(engine.sync_calls, 1)
 
+    def test_full_native_ledger_is_denied_before_the_guard_records_a_generation(self):
+        with (
+            TemporaryDirectory() as temporary,
+            ExitStack() as cleanup,
+            patch("owner.native_bridge._LEASE_LIMIT", 2, create=True),
+        ):
+            reopen, engine, _, launcher, pin = self.setup_guard(
+                cleanup, Path(temporary)
+            )
+            guard = reopen()
+            allocation = guard.start(pin)
+            for _ in range(2):
+                self.assertEqual(
+                    list(guard.generate(pin, REQUEST))[-1], b"data: [DONE]\n\n"
+                )
+            with self.assertRaises(OwnerError) as denied:
+                list(guard.generate(pin, REQUEST))
+            self.assertEqual(denied.exception.code, "admission_denied")
+            self.assertEqual(engine.sync_calls, 2)
+            self.assertEqual(reopen().startup(), allocation)
+            reopen().stop(pin)
+            self.assertIsNone(launcher.server)
+
     def test_explicit_stop_reconstructs_authority_before_fencing_unknown_work(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             reopen, engine, _, launcher, pin = self.setup_guard(
@@ -216,6 +245,71 @@ class NativeBridgeTests(unittest.TestCase):
             reopen().stop(pin)
             self.assertIsNone(launcher.server)
             self.assertEqual(engine.sync_calls, 0)
+
+    def test_expired_generation_does_not_prepare_again_or_block_readmission(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, engine, _, _, pin = self.setup_guard(cleanup, Path(temporary))
+            guard = reopen()
+            allocation = guard.start(pin)
+            original_recv = _WireSocket.recv_into
+            received = bytearray()
+            expired = []
+
+            def recv(sock, buffer, nbytes=0, flags=0):
+                size = original_recv(sock, buffer, nbytes, flags)
+                data = bytes(memoryview(buffer)[:size])
+                if data.startswith(b"POST /v1/chat/completions HTTP/") or (
+                    received and not expired
+                ):
+                    received.extend(data)
+                    headers, separator, body = received.partition(b"\r\n\r\n")
+                    for field in headers.splitlines()[1:] if separator else ():
+                        if field.lower().startswith(b"content-length:") and len(
+                            body
+                        ) == int(field.split(b":", 1)[1]):
+                            sock.deadline = 0
+                            expired.append(True)
+                return size
+
+            with patch.object(_WireSocket, "recv_into", recv):
+                with self.assertRaises(OwnerError):
+                    list(guard.generate(pin, REQUEST))
+            self.assertEqual(expired, [True])
+            self.assertEqual(len(engine.inputs), 1)  # Only the preflight token count.
+            self.assertEqual(reopen().startup(), allocation)
+            self.assertEqual(
+                list(reopen().generate(pin, REQUEST))[-1], b"data: [DONE]\n\n"
+            )
+
+    def test_stream_write_failure_requires_cleanup_but_not_a_successful_reply(self):
+        for wire_marker in (b"Content-Type: text/event-stream", b'"content":"Hello"'):
+            with (
+                self.subTest(wire_marker=wire_marker),
+                TemporaryDirectory() as temporary,
+                ExitStack() as cleanup,
+            ):
+                reopen, engine, _, _, pin = self.setup_guard(cleanup, Path(temporary))
+                guard = reopen()
+                allocation = guard.start(pin)
+                original = socket.socket.sendall
+                failures = []
+
+                def send(sock, data, flags=0):
+                    if wire_marker in bytes(data):
+                        failures.append(True)
+                        raise OSError("Fixture refused stream write.")
+                    return original(sock, data, flags)
+
+                with patch.object(socket.socket, "sendall", send):
+                    with self.assertRaises(OwnerError) as failed:
+                        list(guard.generate(pin, REQUEST))
+                self.assertEqual(failed.exception.code, "backend_failure")
+                self.assertEqual(failures, [True])
+                self.assertEqual(reopen().startup(), allocation)
+                self.assertEqual(engine.sync_calls, 1)
+                self.assertEqual(
+                    list(reopen().generate(pin, REQUEST))[-1], b"data: [DONE]\n\n"
+                )
 
     def test_uncertain_native_barrier_retains_allocation_without_replay_or_stop(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
@@ -287,7 +381,9 @@ class NativeBridgeTests(unittest.TestCase):
                 [],
                 [],
             )
-            tokenizer = SimpleNamespace(chat_template="fixture-template")
+            tokenizer = SimpleNamespace(
+                chat_template="fixture-template", _chat_template=None
+            )
 
             def template(messages, *, tokenize, add_generation_prompt):
                 templates.append((messages, tokenize, add_generation_prompt))
@@ -680,9 +776,18 @@ class NativeBridgeTests(unittest.TestCase):
             scheduler = SimpleNamespace(
                 _stream="fixture-omlx-stream", requests={}, pending=False
             )
-            scheduler.has_requests = lambda: (
-                scheduler.pending or bool(scheduler.requests)
-            )
+            pending_observed = None
+
+            def has_requests():
+                pending = scheduler.pending
+                if pending:
+                    assert pending_observed is not None
+                    sequence.append("pending-observed")
+                    loop, event = pending_observed
+                    loop.call_soon_threadsafe(event.set)
+                return pending or bool(scheduler.requests)
+
+            scheduler.has_requests = has_requests
             core = SimpleNamespace(
                 _running=True,
                 _closed=False,
@@ -738,6 +843,10 @@ class NativeBridgeTests(unittest.TestCase):
                             tool_calls=None,
                         )
                     finally:
+                        nonlocal pending_observed
+                        loop = asyncio.get_running_loop()
+                        observed = asyncio.Event()
+                        pending_observed = (loop, observed)
                         core._output_collectors.pop(_request_id)
                         scheduler.requests.pop(_request_id)
                         scheduler.pending = True
@@ -747,9 +856,8 @@ class NativeBridgeTests(unittest.TestCase):
                             scheduler.pending = False
 
                         async def deferred():
-                            await asyncio.get_running_loop().run_in_executor(
-                                executor, finish
-                            )
+                            await asyncio.wait_for(observed.wait(), timeout=2)
+                            await loop.run_in_executor(executor, finish)
 
                         self.cleanup = asyncio.create_task(deferred())
 
@@ -810,6 +918,10 @@ class NativeBridgeTests(unittest.TestCase):
                     name.startswith("fixture-omlx-executor") and not pending
                     for _, name, pending in synchronized
                 )
+            )
+            self.assertLess(
+                sequence.index("pending-observed"),
+                sequence.index("native-work-finished"),
             )
             self.assertLess(sequence.index("native-work-finished"), len(sequence) - 2)
             # A request collector is not an ownership boundary. An unexpected
@@ -883,6 +995,7 @@ class NativeBridgeTests(unittest.TestCase):
                 with self.assertRaises(OwnerError) as denied:
                     guard.start(pin)
             self.assertEqual(denied.exception.code, "unsupported_feature")
+            self.assertIs(sdk._loaded, False)
             guard.stop(pin)
 
 

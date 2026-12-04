@@ -64,9 +64,20 @@ class OMLXEngine:
 
         try:
             self._call(start())
-        except BaseException:
-            self._loop.call_soon_threadsafe(self._loop.stop)
-            self._thread.join(self._seconds)
+        except BaseException as error:
+            self._closed = True
+            try:
+                if self._sdk is not None:
+                    self._call(self._sdk.stop())
+            except BaseException:
+                error.add_note("Native SDK teardown could not be verified.")
+            finally:
+                self._loop.call_soon_threadsafe(self._loop.stop)
+                self._thread.join(self._seconds)
+                if self._thread.is_alive():
+                    error.add_note(
+                        "Native control loop shutdown could not be verified."
+                    )
             raise
 
     def _run(self):

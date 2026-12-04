@@ -25,6 +25,32 @@ def _invalid() -> OwnerError:
     return OwnerError("invalid_request", "Unsupported or invalid chat request.")
 
 
+def _valid_tool_deltas(calls: object) -> bool:
+    if calls is None:
+        return True
+    if not isinstance(calls, list):
+        return False
+    for call in calls:
+        if (
+            not isinstance(call, dict)
+            or set(call) - {"index", "id", "type", "function"}
+            or type(call.get("index")) is not int
+            or call["index"] < 0
+            or ("type" in call and call["type"] != "function")
+            or ("id" in call and not isinstance(call["id"], str))
+        ):
+            return False
+        if "function" in call:
+            function = call["function"]
+            if (
+                not isinstance(function, dict)
+                or set(function) - {"name", "arguments"}
+                or not all(isinstance(value, str) for value in function.values())
+            ):
+                return False
+    return True
+
+
 class LlamaCppChat:
     """One single-slot loopback endpoint with native rendered-token counting.
 
@@ -56,6 +82,10 @@ class LlamaCppChat:
         self._completed: tuple[str, str] | None = None
         self._consumed: tuple[str, str] | None = None
         self._cancelled: tuple[str, str] | None = None
+
+    @property
+    def readiness_endpoint(self) -> tuple[int, str | None]:
+        return self.port, self._bearer_token_file
 
     def _credential(self, deadline: float) -> str | None:
         return (
@@ -137,6 +167,10 @@ class LlamaCppChat:
                     or selected["name"] not in names
                 ):
                     raise _invalid()
+                # The pinned llama.cpp parser reads a string and otherwise uses auto.
+                raise OwnerError(
+                    "unsupported_feature", "This backend cannot select a named tool."
+                )
             elif choice not in ("auto", "none", "required"):
                 raise _invalid()
             if type(row.get("parallel_tool_calls", False)) is not bool:
@@ -195,15 +229,19 @@ class LlamaCppChat:
                 or not isinstance(message["content"], str)
             ):
                 raise _invalid()
-        body = json.dumps(
-            {
-                **row,
-                "model": self.model_id,
-                "stream": True,
-                "max_tokens": request.max_output_tokens,
-            },
-            separators=(",", ":"),
-        ).encode()
+        try:
+            body = json.dumps(
+                {
+                    **row,
+                    "model": self.model_id,
+                    "stream": True,
+                    "max_tokens": request.max_output_tokens,
+                },
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        except ValueError:
+            raise _invalid() from None
         if len(body) > MAX_JSON_BYTES:
             raise _invalid()
         return body
@@ -309,6 +347,12 @@ class LlamaCppChat:
             and rows[0].get("is_processing") is False
         )
 
+    def generation_available(
+        self, handle: str, deadline: float, *, verify: Callable[[], bool]
+    ) -> bool:
+        """The single-slot llama.cpp route has no additional lease ledger."""
+        return True
+
     def _generation_headers(self, handle: str, generation_id: str) -> dict[str, str]:
         return {}
 
@@ -383,7 +427,11 @@ class LlamaCppChat:
                     continue  # Heartbeats do not prove completion.
                 data = b"\n".join(data_lines)
                 if data == b"[DONE]":
-                    if not finished or response.read(1):
+                    if (
+                        not finished
+                        or response.read(1)
+                        or response.length not in (0, None)
+                    ):
                         raise _failure()
                     self._completed = (handle, generation_id)
                     yield bytes(frame)
@@ -421,10 +469,7 @@ class LlamaCppChat:
                         delta.get(key) is not None and not isinstance(delta[key], str)
                         for key in ("content", "reasoning_content")
                     )
-                    or (
-                        delta.get("tool_calls") is not None
-                        and not isinstance(delta["tool_calls"], list)
-                    )
+                    or not _valid_tool_deltas(delta.get("tool_calls"))
                 ):
                     raise _failure()
                 if "tool_calls" in delta:

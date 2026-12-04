@@ -49,8 +49,11 @@ class ChatServer:
         self.posts = []
         self.seen = []
         self.busy = False
+        self.settled = Event()
+        self.settled.set()
         self.tokens = 3
         self.frames = [FIRST, LAST, DONE]
+        self.stream_length_skew: int | None = None
         self.retain_work = False
         self.token_status = 200
         self.count_hook: Callable[[], None] | None = None
@@ -86,6 +89,9 @@ class ChatServer:
                 elif self.path == "/v1/models":
                     self.reply({"data": [{"id": "fixture-target"}]})
                 elif self.path == "/slots":
+                    if not fixture.settled.wait(2):
+                        self.send_error(503)
+                        return
                     self.reply([{"id": 0, "is_processing": fixture.busy}])
                 else:
                     self.send_error(404)
@@ -109,11 +115,20 @@ class ChatServer:
                         }
                     )
                 elif self.path == "/v1/chat/completions":
+                    fixture.settled.clear()
                     fixture.busy = True
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.end_headers()
                     try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        if fixture.stream_length_skew is not None:
+                            self.send_header(
+                                "Content-Length",
+                                str(
+                                    sum(map(len, fixture.frames))
+                                    + fixture.stream_length_skew
+                                ),
+                            )
+                        self.end_headers()
                         for frame in fixture.frames:
                             self.wfile.write(frame)
                             self.wfile.flush()
@@ -121,6 +136,7 @@ class ChatServer:
                         pass
                     finally:
                         fixture.busy = fixture.retain_work
+                        fixture.settled.set()
                 else:
                     self.send_error(404)
 
@@ -366,6 +382,48 @@ class ManagedInferenceTests(unittest.TestCase):
             self.assertEqual(invalid.exception.code, "invalid_request")
             self.assertEqual(backend.posts, [])
 
+    def test_nonfinite_tool_schema_value_is_rejected_before_backend_dispatch(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, backend, _, pin = self.setup_guard(
+                cleanup, Path(temporary), extra_features=("tools",)
+            )
+            guard = reopen()
+            guard.start(pin)
+            request = GenerationRequest(
+                b'{"messages":[{"role":"user","content":"hello"}],'
+                b'"tools":[{"type":"function","function":{"name":"lookup",'
+                b'"parameters":{"type":"number","maximum":1e999}}}]}',
+                2,
+            )
+            with self.assertRaises(OwnerError) as denied:
+                list(guard.generate(pin, request))
+            self.assertEqual(denied.exception.code, "invalid_request")
+            self.assertEqual(backend.posts, [])
+
+    def test_named_tool_selection_cannot_silently_fall_back_to_auto(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, backend, _, pin = self.setup_guard(
+                cleanup, Path(temporary), extra_features=("tools",)
+            )
+            guard = reopen()
+            guard.start(pin)
+            payload = {
+                "messages": [{"role": "user", "content": "hello"}],
+                "tools": [
+                    {"type": "function", "function": {"name": name}}
+                    for name in ("lookup", "summarize")
+                ],
+                "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+            }
+            with self.assertRaises(OwnerError) as denied:
+                list(
+                    guard.generate(
+                        pin, GenerationRequest(json.dumps(payload).encode(), 2)
+                    )
+                )
+            self.assertEqual(denied.exception.code, "unsupported_feature")
+            self.assertEqual(backend.posts, [])
+
     def test_unknown_or_malformed_delta_features_are_not_forwarded(self):
         for delta in (
             {"reasoning": "fixture thought"},
@@ -396,6 +454,42 @@ class ManagedInferenceTests(unittest.TestCase):
                         next(stream)
                 self.assertEqual(failed.exception.code, "backend_failure")
 
+    def test_cancel_after_reserving_but_before_dispatch_allows_fresh_generation(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            reopen, backend, _, pin = self.setup_guard(cleanup, root)
+            guard = reopen()
+            allocation = guard.start(pin)
+
+            def cancelled():
+                # Trigger only after the durable write, independent of check count.
+                return (
+                    json.loads((root / "reservation.json").read_bytes())["state"]
+                    == "busy"
+                )
+
+            with self.assertRaises(OwnerError) as failure:
+                list(guard.generate(pin, REQUEST, cancelled=cancelled))
+            self.assertEqual(failure.exception.code, "cancelled")
+            self.assertFalse(
+                any(path.endswith("/completions") for path, _ in backend.posts)
+            )
+            self.assertEqual(reopen().startup(), allocation)
+            self.assertEqual(list(reopen().generate(pin, REQUEST)), [FIRST, LAST, DONE])
+
+    def test_sse_done_is_not_forwarded_when_http_content_length_is_unmet(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, backend, _, pin = self.setup_guard(cleanup, Path(temporary))
+            backend.stream_length_skew = 1
+            guard = reopen()
+            guard.start(pin)
+            with closing(guard.generate(pin, REQUEST)) as stream:
+                self.assertEqual(next(stream), FIRST)
+                self.assertEqual(next(stream), LAST)
+                with self.assertRaises(OwnerError) as failed:
+                    next(stream)
+            self.assertEqual(failed.exception.code, "backend_failure")
+
     def test_completed_stream_preserves_wire_frames_and_allows_next_generation(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             reopen, backend, _, pin = self.setup_guard(cleanup, Path(temporary))
@@ -416,6 +510,43 @@ class ManagedInferenceTests(unittest.TestCase):
             self.assertEqual(backend.posts[1][1]["max_tokens"], 2)
             self.assertEqual(backend.posts[1][1]["model"], "fixture-target")
 
+    def test_malformed_nested_tool_deltas_never_reach_the_client(self):
+        for entry in (
+            False,
+            {"index": True},
+            {"index": 0, "function": {"arguments": []}},
+        ):
+            with (
+                self.subTest(entry=entry),
+                TemporaryDirectory() as temporary,
+                ExitStack() as cleanup,
+            ):
+                reopen, backend, _, pin = self.setup_guard(
+                    cleanup, Path(temporary), extra_features=("tools",)
+                )
+                row = {
+                    "id": "chat-fixture",
+                    "model": "fixture-target",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"tool_calls": [entry]},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                backend.frames = [
+                    b"data: " + json.dumps(row).encode() + b"\n\n",
+                    LAST,
+                    DONE,
+                ]
+                guard = reopen()
+                guard.start(pin)
+                with closing(guard.generate(pin, REQUEST)) as stream:
+                    with self.assertRaises(OwnerError) as failed:
+                        next(stream)
+                self.assertEqual(failed.exception.code, "backend_failure")
+
     def test_qualified_tools_reach_token_count_and_stream_without_translation(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             reopen, backend, _, pin = self.setup_guard(
@@ -431,8 +562,9 @@ class ManagedInferenceTests(unittest.TestCase):
                 }
             ]
             tool_frame = b'data: {"id":"chat-fixture","model":"fixture-target","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-fixture","type":"function","function":{"name":"fixture","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
+            continuation = b'data: {"id":"chat-fixture","model":"fixture-target","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" "}}]},"finish_reason":null}]}\n\n'
             terminal = LAST.replace(b'"stop"', b'"tool_calls"')
-            backend.frames = [tool_frame, terminal, DONE]
+            backend.frames = [tool_frame, continuation, terminal, DONE]
             request = GenerationRequest(
                 json.dumps(
                     {
@@ -446,7 +578,8 @@ class ManagedInferenceTests(unittest.TestCase):
             guard = reopen()
             guard.start(pin)
             self.assertEqual(
-                list(guard.generate(pin, request)), [tool_frame, terminal, DONE]
+                list(guard.generate(pin, request)),
+                [tool_frame, continuation, terminal, DONE],
             )
             self.assertEqual(backend.posts[0][1]["tools"], tools)
             self.assertEqual(backend.posts[0][1], backend.posts[1][1])

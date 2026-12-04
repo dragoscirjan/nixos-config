@@ -102,6 +102,9 @@ class LauncherDouble:
                 if self.headers.get("Authorization") != "Bearer fixture-key":
                     self._reply(401, b"")
                     return
+                if self.path != "/api/v1/instances/managed-fixture":
+                    self._reply(404, b"")
+                    return
                 fixture.options = json.loads(
                     self.rfile.read(int(self.headers["Content-Length"]))
                 )

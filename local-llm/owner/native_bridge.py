@@ -9,7 +9,7 @@ import json
 import re
 import socket
 from collections.abc import Generator
-from contextlib import closing
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +20,7 @@ from typing import Protocol
 from .credentials import bearer_headers
 from .profiles import MAX_JSON_BYTES, OwnerError, decode_json
 
+_LEASE_LIMIT = 512
 NATIVE_ERROR_TYPE = "application/vnd.owner.native-error+json"
 NATIVE_ERROR_STATUS = {
     "admission_denied": 503,
@@ -286,6 +287,15 @@ class NativeBridge:
                                 else []
                             },
                         )
+                    elif self.path == "/owner/capacity":
+                        with bridge._lock:
+                            available = (
+                                bridge._idle() and len(bridge._leases) < _LEASE_LIMIT
+                            )
+                        self._reply(
+                            200,
+                            {"allocation": bridge._allocation, "available": available},
+                        )
                     elif self.path == "/slots":
                         with bridge._lock:
                             self._reply(
@@ -295,6 +305,25 @@ class NativeBridge:
                         self._reply(404, {})
                 except (OSError, ValueError):
                     self.close_connection = True
+
+            @contextmanager
+            def _engine_access(self):
+                connection = self.connection
+                assert isinstance(connection, _WireSocket)
+                remaining = connection.deadline - monotonic()
+                if remaining <= 0 or not bridge._engine_lock.acquire(timeout=remaining):
+                    yield False
+                    return
+                try:
+                    yield monotonic() < connection.deadline
+                finally:
+                    bridge._engine_lock.release()
+
+            @staticmethod
+            def _expired():
+                return OwnerError(
+                    "deadline_exceeded", "The native wire deadline expired."
+                )
 
             def do_POST(self):
                 try:
@@ -317,7 +346,9 @@ class NativeBridge:
                     if not isinstance(row, dict):
                         raise ValueError
                     if self.path == "/v1/chat/completions/input_tokens":
-                        with bridge._engine_lock:
+                        with self._engine_access() as available:
+                            if not available:
+                                raise self._expired()
                             with bridge._lock:
                                 if not bridge._idle():
                                     self._reply(409, {})
@@ -344,7 +375,7 @@ class NativeBridge:
                                 or re.fullmatch(r"[a-f0-9]{64}", digest) is None
                                 or generation in bridge._leases
                                 or not bridge._idle()
-                                or len(bridge._leases) >= 512
+                                or len(bridge._leases) >= _LEASE_LIMIT
                             ):
                                 self._reply(409, {})
                                 return
@@ -358,7 +389,7 @@ class NativeBridge:
                         with bridge._lock:
                             lease = bridge._leases.get(generation)
                             if lease is None:
-                                if len(bridge._leases) >= 512:
+                                if len(bridge._leases) >= _LEASE_LIMIT:
                                     self._reply(503, {})
                                     return
                                 bridge._leases[generation] = {"state": "closed"}
@@ -429,19 +460,36 @@ class NativeBridge:
                 reason = None
                 started = False
                 try:
-                    with bridge._engine_lock:
-                        prompt = bridge._prepare(row)
-                        if prompt.input_tokens > bridge._context - row["max_tokens"]:
-                            raise ValueError
-                        self.send_response(200)
-                        self.send_header("Content-Type", "text/event-stream")
-                        self.send_header("Connection", "close")
-                        self.end_headers()
-                        started = True
+                    with self._engine_access() as available:
+                        if not available:
+                            with bridge._lock:
+                                # This lease never reached the SDK.
+                                lease["state"] = "closed"
+                                bridge._active = None
+                            raise self._expired()
+                        stream_closed = True
+                        known_outcome = False
                         try:
-                            with closing(
-                                bridge._engine.stream(prompt, row["max_tokens"])
-                            ) as stream:
+                            prompt = bridge._prepare(row)
+                            if (
+                                prompt.input_tokens
+                                > bridge._context - row["max_tokens"]
+                            ):
+                                raise ValueError
+                            try:
+                                self.send_response(200)
+                                self.send_header("Content-Type", "text/event-stream")
+                                self.send_header("Connection", "close")
+                                self.end_headers()
+                            except OSError:
+                                known_outcome = (
+                                    True  # A transport error, not an SDK error.
+                                )
+                                raise
+                            started = True
+                            stream = bridge._engine.stream(prompt, row["max_tokens"])
+                            stream_closed = False
+                            try:
                                 while True:
                                     with bridge._lock:
                                         if lease.get("cancelled") is True:
@@ -463,9 +511,15 @@ class NativeBridge:
                                     ):
                                         raise ValueError
                                     if chunk.text:
-                                        self._frame(
-                                            generation, {"content": chunk.text}, None
-                                        )
+                                        try:
+                                            self._frame(
+                                                generation,
+                                                {"content": chunk.text},
+                                                None,
+                                            )
+                                        except OSError:
+                                            known_outcome = True
+                                            raise
                                     if chunk.finish_reason is not None:
                                         if chunk.finish_reason not in (
                                             "stop",
@@ -473,11 +527,18 @@ class NativeBridge:
                                         ):
                                             raise ValueError
                                         reason = chunk.finish_reason
+                                known_outcome = True
+                            finally:
+                                stream.close()
+                                stream_closed = True
                         finally:
+                            # A writer failure does not invalidate proven native cleanup.
+                            # Unknown SDK failures or failed cleanup stay uncertain.
                             bridge._engine.synchronize()
-                        with bridge._lock:
-                            lease["state"] = "closed"
-                            bridge._active = None
+                            if stream_closed and known_outcome:
+                                with bridge._lock:
+                                    lease["state"] = "closed"
+                                    bridge._active = None
                         if reason is None:
                             raise ValueError
                         self._frame(generation, {}, reason)

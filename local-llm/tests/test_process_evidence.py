@@ -4,10 +4,12 @@ import os
 import unittest
 from contextlib import ExitStack
 from dataclasses import replace
+from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread, Timer
+from threading import Event, Thread
+from time import monotonic
 from unittest.mock import patch
 
 from test_llamactl_driver import LauncherDouble
@@ -27,7 +29,7 @@ from owner.process_evidence import (
     launch_once,
     provision_evidence,
 )
-from owner.process_probe import ProcessIdentity
+from owner.process_probe import DarwinHost, ProcessIdentity
 from owner.profiles import OwnerError
 from owner.runtime import RuntimeGuard
 
@@ -133,10 +135,15 @@ class ProcessEvidenceTests(unittest.TestCase):
     def setup_guard(self, cleanup, root, *, backend_server=None, native_mtp=False):
         catalog, pin, _ = certified_catalog(native_mtp=native_mtp)
         launcher = LauncherDouble(cleanup, root)
-        if backend_server is not None:
-            launcher.backend = backend_server
-            launcher.serving = True
-            launcher.options["backend_options"]["port"] = backend_server.server_port
+        if backend_server is None:
+            from test_managed_inference import ChatServer
+
+            backend = ChatServer(cleanup)
+            backend.key = "fixture-inference-key"
+            backend_server = backend.server
+        launcher.backend = backend_server
+        launcher.serving = True
+        launcher.options["backend_options"]["port"] = backend_server.server_port
         directory = root / "evidence"
         directory.mkdir(mode=0o700)
         environment = launcher.management_env()
@@ -178,7 +185,7 @@ class ProcessEvidenceTests(unittest.TestCase):
         )
         launcher.wire_stop = host.exit_group
 
-        def reopen(*, management_port=None):
+        def reopen(*, management_port=None, readiness="pinned"):
             evidence = DarwinLocalProcessEvidence(
                 directory, definition, host_admission=lambda deadline: True, host=host
             )
@@ -193,16 +200,18 @@ class ProcessEvidenceTests(unittest.TestCase):
                 {pin: "fixture-target"},
                 inference={
                     pin: LlamaCppChat(
-                        definition.port,
+                        definition.port
+                        if readiness != "wrong_port"
+                        else definition.dispatcher.port,
                         "fixture-target",
-                        bearer_token_file=str(key_file),
+                        bearer_token_file=str(key_file)
+                        if readiness != "wrong_key"
+                        else str(key_file.with_name("other.key")),
                     )
                 }
-                if backend_server is not None
+                if readiness != "missing"
                 else None,
-                generation_admission=(lambda profile, server, deadline: True)
-                if backend_server is not None
-                else None,
+                generation_admission=lambda profile, server, deadline: True,
             )
             return RuntimeGuard(
                 root, catalog, {("fixture-provider", "fixture-resource"): adapter}
@@ -289,6 +298,21 @@ class ProcessEvidenceTests(unittest.TestCase):
                 reopen().start(pin)
             self.assertEqual(denied.exception.code, "unsupported_feature")
             self.assertEqual(launcher.actions, [])
+
+    def test_fenced_start_requires_the_pinned_readiness_port_and_key_file(self):
+        for readiness in ("missing", "wrong_port", "wrong_key"):
+            with (
+                self.subTest(readiness=readiness),
+                TemporaryDirectory() as temporary,
+                ExitStack() as cleanup,
+            ):
+                reopen, launcher, _, pin, _, _ = self.setup_guard(
+                    cleanup, Path(temporary)
+                )
+                with self.assertRaises(OwnerError) as denied:
+                    reopen(readiness=readiness).start(pin)
+                self.assertEqual(denied.exception.code, "admission_denied")
+                self.assertEqual(launcher.received, [])
 
     def test_missing_private_inference_key_cannot_launch_an_unprotected_backend(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
@@ -545,13 +569,16 @@ class ProcessEvidenceTests(unittest.TestCase):
             host.exec_entered, host.exec_release = entered, release
             errors = []
             worker = None
-            timer = Timer(0.35, release.set)
+            contended = Event()
+            finished = Event()
 
             def exec_worker(operation):
                 try:
                     launch_once(directory, operation, definition.port, host=host)
                 except Exception as error:
                     errors.append(error)
+                finally:
+                    finished.set()
 
             def dispatch(operation):
                 nonlocal worker
@@ -559,18 +586,24 @@ class ProcessEvidenceTests(unittest.TestCase):
                 worker.start()
                 if not entered.wait(2):
                     raise OSError("Fixture worker did not enter the gate.")
-                # Real llamactl returns its POST reply before the child execs.
-                timer.start()
+
+            def on_lock_wait(_seconds):
+                # Called only after the actual nonblocking flock observed contention.
+                contended.set()
+                release.set()
+                if not finished.wait(2):
+                    raise TimeoutError
 
             launcher.wire_start = dispatch
             try:
-                self.assertEqual(reopen().start(pin).profile_pin, pin)
+                with patch("owner.process_evidence.sleep", on_lock_wait):
+                    self.assertEqual(reopen().start(pin).profile_pin, pin)
                 self.assertEqual(launcher.actions, ["configure", "start"])
             finally:
                 release.set()
-                timer.cancel()
                 if worker is not None:
                     worker.join(3)
+            self.assertTrue(contended.is_set())
             self.assertEqual(errors, [])
 
     def test_pending_exec_holds_release_gate_across_controller_restart(self):
@@ -613,6 +646,25 @@ class ProcessEvidenceTests(unittest.TestCase):
                 reopen().startup()
             host.dispatcher_live = False
             self.assertIsNone(reopen().startup())
+
+    def test_closed_gate_refuses_a_late_start_from_the_original_dispatcher(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, launcher, host, pin, directory, definition = self.setup_guard(
+                cleanup, Path(temporary)
+            )
+            launcher.wire_start = lambda _operation: None
+            launcher.drop_start_reply = True
+            with self.assertRaises(OwnerError):
+                reopen().start(pin)
+            operation = launcher.options["backend_options"]["args"][-1]
+            with self.assertRaises(OwnerError) as pending:
+                reopen().startup()
+            self.assertEqual(pending.exception.code, "resource_conflict")
+            self.assertTrue(host.dispatcher_live)
+            with self.assertRaises(OwnerError):
+                launch_once(directory, operation, definition.port, host=host)
+            self.assertFalse(host.group_live)
+            self.assertIsNone(host.arguments)
 
     def test_fenced_old_invocation_cannot_consume_a_new_operation(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
@@ -668,6 +720,66 @@ class ProcessEvidenceTests(unittest.TestCase):
                 reopen().start(pin)
             with self.assertRaises(OwnerError):
                 reopen().stop(pin)
+            self.assertEqual(launcher.actions, ["configure", "start"])
+
+    def test_digest_ignores_access_time_but_rejects_identity_metadata_changes(self):
+        content = b"fixture executable"
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary).resolve() / "fixed-executable"
+            path.write_bytes(content)
+            original_fstat = os.fstat
+            for atime_only in (True, False):
+                with self.subTest(atime_only=atime_only):
+                    probes = 0
+
+                    def sampled(fd):
+                        nonlocal probes
+                        info = original_fstat(fd)
+                        probes += 1
+                        if probes == 1:
+                            return info
+                        values = list(info)
+                        values[7] += 1
+                        return os.stat_result(
+                            values,
+                            {
+                                "st_atime_ns": info.st_atime_ns + 1_000_000_000,
+                                "st_mtime_ns": info.st_mtime_ns + (not atime_only),
+                                "st_ctime_ns": info.st_ctime_ns,
+                            },
+                        )
+
+                    with patch.object(os, "fstat", sampled):
+                        result = DarwinHost().executable_digest(
+                            str(path), monotonic() + 2
+                        )
+                    self.assertEqual(
+                        result, sha256(content).hexdigest() if atime_only else None
+                    )
+
+    def test_reconcile_failed_intent_write_only_when_backend_port_is_free(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, launcher, host, pin, directory, _ = self.setup_guard(
+                cleanup, Path(temporary)
+            )
+            replace_file = os.replace
+
+            def interrupted_replace(source, target):
+                if Path(target) == directory / "launches.json":
+                    raise OSError("Fixture journal write interrupted.")
+                return replace_file(source, target)
+
+            with patch.object(os, "replace", interrupted_replace):
+                with self.assertRaises(OwnerError):
+                    reopen().start(pin)
+            self.assertEqual(launcher.actions, [])
+            host.listening = True
+            with self.assertRaises(OwnerError) as blocked:
+                reopen().startup()
+            self.assertEqual(blocked.exception.code, "resource_conflict")
+            host.listening = False
+            self.assertIsNone(reopen().startup())
+            self.assertEqual(reopen().start(pin).profile_pin, pin)
             self.assertEqual(launcher.actions, ["configure", "start"])
 
     def test_unclaimed_lost_dispatch_blocks_replacement_after_controller_restart(self):

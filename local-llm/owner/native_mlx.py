@@ -71,6 +71,7 @@ class MLXLMEngine:
     ):
         self.ready = False
         self._inflight = None
+        self._template_sha256 = template_sha256
         path = _runtime_path(model_path, template_sha256, runtime_verified)
         self._mx = module_loader("mlx.core")
         _require_metal(self._mx)
@@ -82,8 +83,7 @@ class MLXLMEngine:
             lazy=False,
             trust_remote_code=False,
         )
-        template = self._tokenizer.chat_template
-        _verify_template(template, template_sha256)
+        self._verify_renderer()
         # load(lazy=False) evaluates the model parameters; finish that native
         # default-stream work before reporting target readiness.
         self._mx.synchronize()
@@ -99,7 +99,15 @@ class MLXLMEngine:
             stream=self._generation.generation_stream,
         )
 
+    def _verify_renderer(self) -> None:
+        # Both pinned TokenizerWrapper implementations prefer this Python
+        # override to the exposed Jinja text. No override is approved here.
+        if getattr(self._tokenizer, "_chat_template", object()) is not None:
+            raise _unsupported()
+        _verify_template(self._tokenizer.chat_template, self._template_sha256)
+
     def prepare(self, payload: dict) -> NativePrompt:
+        self._verify_renderer()
         tokens = self._tokenizer.apply_chat_template(
             payload["messages"], tokenize=True, add_generation_prompt=True
         )

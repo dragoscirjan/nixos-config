@@ -203,6 +203,29 @@ class AttachedInferenceTests(unittest.TestCase):
                 ["/v1/chat/completions/input_tokens", "/v1/chat/completions"],
             )
 
+    def test_busy_attachment_reconciles_after_reboot_only_with_absence(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, backend, host, pin = self.setup_guard(cleanup, Path(temporary))
+            backend.retain_work = True
+            guard = reopen()
+            guard.start(pin)
+            stream = guard.generate(pin, REQUEST)
+            self.assertEqual(next(stream), FIRST)
+            stream.close()
+            before = list(backend.seen)
+            host.exit_group()
+            host.boot = "22222222-2222-2222-2222-222222222222"
+            host.listening = True
+            with self.assertRaises(OwnerError) as occupied:
+                reopen().startup()
+            self.assertEqual(occupied.exception.code, "resource_conflict")
+            host.listening = False
+            self.assertIsNone(reopen().startup())
+            self.assertEqual(backend.seen, before)
+            with self.assertRaises(OwnerError) as not_ready:
+                list(reopen().generate(pin, REQUEST))
+            self.assertEqual(not_ready.exception.code, "not_ready")
+
     def test_inference_autoload_only_attaches_an_existing_verified_endpoint(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             reopen, backend, host, pin = self.setup_guard(

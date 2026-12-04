@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from socket import socket
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,6 +21,7 @@ from test_process_evidence import HostDouble
 from owner_fixture import catalog_fixture, seal
 
 from owner.launcher import _DeadlineConnection
+from owner.fenced_chat import FencedNativeChat
 from owner.native_admission import DarwinMemoryAdmission, MemorySample
 from owner.native_entrypoint import open_worker
 from owner.native_runtime import PinnedTree, NativeRuntime, fingerprint_tree
@@ -92,7 +93,9 @@ class SDKDouble:
         self.allow_barrier.set()
         self.stream_id = object()
         self.tokenizer = SimpleNamespace(
-            chat_template="fixture-template", apply_chat_template=self.count
+            chat_template="fixture-template",
+            _chat_template=None,
+            apply_chat_template=self.count,
         )
         self.modules = {
             "mlx.core": SimpleNamespace(
@@ -202,6 +205,8 @@ class ForegroundFixture:
         self.evidence = root / "evidence"
         self.evidence.mkdir(mode=0o700)
         self.worker = None
+        self._worker_lock = Lock()
+        self._stopping = Event()
         self.booted = Event()
         self.bootstrap_error = None
         self.cleanup = cleanup
@@ -237,9 +242,17 @@ class ForegroundFixture:
         key = key_directory / "inference.key"
         key.touch(mode=0o600)
         key.write_text("fixture-inference-key\n")
-        with socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
+        reservation = cleanup.enter_context(socket())
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+        bind = socket.bind
+
+        def bind_at_handoff(listener, address):
+            if address == ("127.0.0.1", port):
+                reservation.close()
+            return bind(listener, address)
+
+        cleanup.enter_context(patch.object(socket, "bind", bind_at_handoff))
         context, output, request_ms = self.catalog.resolve(self.pin).generation_limits()
         runtime = NativeRuntime(
             "reference/mlx-lm",
@@ -285,7 +298,7 @@ class ForegroundFixture:
         cleanup.callback(self.stop_worker)
 
     def boot_worker(self, argv):
-        self.booted.clear()
+        booted, stopping = Event(), Event()
 
         def boot():
             try:
@@ -300,28 +313,42 @@ class ForegroundFixture:
                     runtime_host=self.host,
                     module_loader=self.sdk.modules.__getitem__,
                 ) as worker:
-                    self.worker = worker
-                    self.host.listening = True
-                    self.booted.set()
+                    with self._worker_lock:
+                        if stopping.is_set():
+                            return
+                        self.worker = worker
+                        self.host.listening = True
+                        booted.set()
                     worker.serve_forever(poll_interval=0.01)
             except Exception as error:
-                self.bootstrap_error = error
-                self.host.exit_group()
+                with self._worker_lock:
+                    if not stopping.is_set():
+                        self.bootstrap_error = error
+                        self.host.exit_group()
             finally:
-                self.booted.set()
+                booted.set()
 
-        self.thread = Thread(target=boot, daemon=True)
-        self.thread.start()
+        with self._worker_lock:
+            self.booted, self._stopping = booted, stopping
+            self.thread = Thread(target=boot, daemon=True)
+            self.thread.start()
         # The real exec does not wait on a worker; the thread crosses the durable lock
         # after exec and the next dispatcher health poll announces readiness.
 
     def stop_worker(self):
         self.sdk.allow_barrier.set()
-        if self.worker is not None:
-            self.worker.shutdown()
-            self.thread.join(3)
+        with self._worker_lock:
+            self._stopping.set()
+            worker = self.worker
             self.worker = None
-        self.host.exit_group()
+            thread = self.thread if worker is not None else None
+            self.host.exit_group()
+        # A booting worker cannot publish after stop, even if its SDK is blocked.
+        if worker is not None and thread is not None:
+            worker.shutdown()
+            thread.join(3)
+            if thread.is_alive():
+                raise TimeoutError("Fixture worker did not exit.")
 
     def guard(self):
         adapter = native_adapter(
@@ -409,9 +436,7 @@ class NativeForegroundTests(unittest.TestCase):
 
     def test_explicit_stop_can_release_exact_owned_worker_stuck_before_readiness(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
-            fixture = ForegroundFixture(
-                cleanup, Path(temporary).resolve(), startup_ms=300
-            )
+            fixture = ForegroundFixture(cleanup, Path(temporary).resolve())
             entered, release = Event(), Event()
             load = fixture.sdk.modules["mlx_lm.utils"].load
 
@@ -423,7 +448,13 @@ class NativeForegroundTests(unittest.TestCase):
 
             fixture.sdk.modules["mlx_lm.utils"].load = wait_for_load
             try:
-                with self.assertRaises(OwnerError) as timeout:
+                with (
+                    patch(
+                        "owner.managed.monotonic",
+                        lambda: monotonic() + (10 if entered.is_set() else 0),
+                    ),
+                    self.assertRaises(OwnerError) as timeout,
+                ):
                     fixture.guard().start(fixture.pin)
                 self.assertEqual(timeout.exception.code, "deadline_exceeded")
                 self.assertTrue(entered.is_set())
@@ -481,6 +512,36 @@ class NativeForegroundTests(unittest.TestCase):
             self.assertTrue(fixture.booted.is_set())
             self.assertIsNone(fixture.worker)
             self.assertEqual(fixture.launcher.actions, ["configure", "start"])
+
+    def test_unapproved_image_while_idle_invalidates_recovered_readiness(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            fixture = ForegroundFixture(cleanup, Path(temporary).resolve())
+            fixture.guard().start(fixture.pin)
+            fixture.host.extra_image = fixture.root / "foreign.dylib"
+            with self.assertRaises(OwnerError) as failed:
+                fixture.guard().startup()
+            self.assertEqual(failed.exception.code, "resource_conflict")
+            self.assertTrue(fixture.host.group_live)
+            self.assertEqual(fixture.sdk.events, [])
+            fixture.guard().stop(fixture.pin)
+            self.assertIsNone(fixture.guard().startup())
+
+    def test_mlx_lm_rejects_an_unpinned_effective_renderer(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            fixture = ForegroundFixture(
+                cleanup, Path(temporary).resolve(), startup_ms=1000
+            )
+            # The pinned SDK can expose the approved Jinja text while routing
+            # actual rendering through an override on its tokenizer wrapper.
+            fixture.sdk.tokenizer._chat_template = lambda *_a, **_kw: (
+                "alternate fixture"
+            )
+            with self.assertRaises(OwnerError) as failed:
+                fixture.guard().start(fixture.pin)
+            self.assertEqual(failed.exception.code, "deadline_exceeded")
+            self.assertTrue(fixture.booted.is_set())
+            self.assertIsNone(fixture.worker)
+            self.assertEqual(fixture.sdk.events, [])
 
     def test_pressure_blocks_cold_start_and_warm_count_without_releasing_model(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
@@ -548,6 +609,60 @@ class NativeForegroundTests(unittest.TestCase):
             fixture.guard().stop(fixture.pin)
             self.assertIsNone(fixture.guard().startup())
 
+    def test_cancel_is_acknowledged_while_the_sdk_iterator_is_still_open(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            fixture = ForegroundFixture(cleanup, Path(temporary).resolve())
+            waiting, resume, acknowledged = Event(), Event(), Event()
+            original_request = FencedNativeChat._json
+
+            def stream(*_args, **_kwargs):
+                try:
+                    yield SimpleNamespace(
+                        text="native", generation_tokens=1, finish_reason=None
+                    )
+                    waiting.set()
+                    if not resume.wait(3):
+                        raise TimeoutError
+                    yield SimpleNamespace(
+                        text="", generation_tokens=1, finish_reason="stop"
+                    )
+                finally:
+                    fixture.sdk.stream_closed.set()
+
+            def request(chat, method, path, *args, **kwargs):
+                reply = original_request(chat, method, path, *args, **kwargs)
+                if (method, path) == ("POST", "/owner/cancel"):
+                    acknowledged.set()
+                return reply
+
+            fixture.sdk.modules["mlx_lm.generate"].stream_generate = stream
+            allocated = fixture.guard().start(fixture.pin)
+            with patch.object(FencedNativeChat, "_json", request):
+                try:
+                    with closing(
+                        fixture.guard().generate(fixture.pin, _REQUEST)
+                    ) as reply:
+                        self.assertIn(b'"content":"native"', next(reply))
+                        self.assertTrue(waiting.wait(2))
+                    self.assertTrue(acknowledged.is_set())
+                    self.assertFalse(fixture.sdk.stream_closed.is_set())
+                    with self.assertRaises(OwnerError) as pending:
+                        fixture.guard().startup()
+                    self.assertEqual(pending.exception.code, "resource_conflict")
+                finally:
+                    resume.set()
+            self.assertTrue(fixture.sdk.stream_closed.wait(2))
+            self.assertTrue(fixture.sdk.barrier.wait(2))
+            deadline = monotonic() + 2
+            while True:
+                try:
+                    self.assertEqual(fixture.guard().startup(), allocated)
+                    break
+                except OwnerError as error:
+                    if error.code != "resource_conflict" or monotonic() >= deadline:
+                        raise
+                    sleep(0.01)
+
     def test_missing_or_changed_runtime_members_block_start_before_dispatch(self):
         for tree, relative, change in (
             ("python", "lib/python3.11/encodings/__init__.py", "missing"),
@@ -572,9 +687,7 @@ class NativeForegroundTests(unittest.TestCase):
 
     def test_model_drift_is_refused_before_any_native_loader_runs(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
-            fixture = ForegroundFixture(
-                cleanup, Path(temporary).resolve(), startup_ms=400
-            )
+            fixture = ForegroundFixture(cleanup, Path(temporary).resolve())
             (Path(fixture.definition.model.path) / "weights.safetensors").write_bytes(
                 b"not approved"
             )
@@ -582,7 +695,13 @@ class NativeForegroundTests(unittest.TestCase):
             fixture.sdk.modules["mlx_lm.utils"].load = lambda *args, **kwargs: (
                 loaded.set()
             )
-            with self.assertRaises(OwnerError) as failed:
+            with (
+                patch(
+                    "owner.managed.monotonic",
+                    lambda: monotonic() + (10 if fixture.booted.is_set() else 0),
+                ),
+                self.assertRaises(OwnerError) as failed,
+            ):
                 fixture.guard().start(fixture.pin)
             self.assertEqual(failed.exception.code, "deadline_exceeded")
             self.assertTrue(fixture.booted.is_set())

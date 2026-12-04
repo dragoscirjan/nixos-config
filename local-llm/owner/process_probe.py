@@ -274,9 +274,25 @@ class DarwinHost:
                 if monotonic() >= deadline:
                     return None
                 digest.update(block)
+
+            def fingerprint(info: os.stat_result) -> tuple[int, ...]:
+                # Reading the opened file can change atime without changing identity.
+                return (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_mode,
+                    info.st_nlink,
+                    info.st_uid,
+                    info.st_gid,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                )
+
+            expected = fingerprint(before)
             if (
-                os.fstat(source.fileno()) != before
-                or os.stat(path, follow_symlinks=False) != before
+                fingerprint(os.fstat(source.fileno())) != expected
+                or fingerprint(os.stat(path, follow_symlinks=False)) != expected
             ):
                 return None
         return digest.hexdigest() if monotonic() < deadline else None
