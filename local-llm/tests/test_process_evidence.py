@@ -4,9 +4,11 @@ import os
 import unittest
 from contextlib import ExitStack
 from dataclasses import replace
+from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
+from unittest.mock import patch
 
 from test_llamactl_driver import LauncherDouble
 from test_runtime_guard import certified_catalog
@@ -176,11 +178,16 @@ class ProcessEvidenceTests(unittest.TestCase):
         )
         launcher.wire_stop = host.exit_group
 
-        def reopen():
+        def reopen(*, management_port=None):
             evidence = DarwinLocalProcessEvidence(
                 directory, definition, host_admission=lambda deadline: True, host=host
             )
-            driver = LlamactlForegroundDriver(environment, {pin: binding}, evidence)
+            configured = (
+                environment
+                if management_port is None
+                else {**environment, "LOCAL_LLM_LLAMACTL_PORT": management_port}
+            )
+            driver = LlamactlForegroundDriver(configured, {pin: binding}, evidence)
             adapter = ManagedForegroundAdapter(
                 driver,
                 {pin: "fixture-target"},
@@ -293,6 +300,19 @@ class ProcessEvidenceTests(unittest.TestCase):
             self.assertEqual(denied.exception.code, "admission_denied")
             self.assertEqual(launcher.actions, [])
 
+    def test_unpinned_management_port_receives_no_http_request(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, launcher, host, pin, _, definition = self.setup_guard(
+                cleanup, Path(temporary)
+            )
+            other_port = launcher.management_env()["LOCAL_LLM_LLAMACTL_PORT"]
+            self.assertNotEqual(int(other_port), definition.dispatcher.port)
+            with self.assertRaises(OwnerError) as denied:
+                reopen(management_port=other_port).start(pin)
+            self.assertEqual(denied.exception.code, "backend_failure")
+            self.assertEqual(len(launcher.received), 0)
+            self.assertFalse(host.group_live)
+
     def test_management_port_replacement_receives_no_credentials_or_http_request(self):
         from test_managed_inference import replaced_endpoint_at_connect
 
@@ -318,6 +338,36 @@ class ProcessEvidenceTests(unittest.TestCase):
             with self.assertRaises(OwnerError):
                 reopen().start(pin)
             self.assertEqual(launcher.received, [])
+
+    def test_fenced_stop_sends_no_request_to_a_replaced_dispatcher(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            reopen, launcher, host, pin, _, _ = self.setup_guard(
+                cleanup, Path(temporary)
+            )
+            reopen().start(pin)
+            wire_stop = ("POST", "/api/v1/instances/managed-fixture/stop")
+            original_request = HTTPConnection.request
+            replacement_observed = Event()
+
+            def request(connection, method, url, *args, **kwargs):
+                if (method, url) == wire_stop:
+                    host.dispatcher = replace(
+                        host.dispatcher, pid=101, pgid=101, birth_us=1001
+                    )
+                    replacement_observed.set()
+                return original_request(connection, method, url, *args, **kwargs)
+
+            with patch.object(HTTPConnection, "request", request):
+                with self.assertRaises(OwnerError) as denied:
+                    reopen().stop(pin)
+            self.assertEqual(denied.exception.code, "backend_failure")
+            self.assertTrue(replacement_observed.is_set())
+            self.assertNotIn(wire_stop, launcher.received)
+            self.assertEqual(launcher.actions, ["configure", "start"])
+            self.assertTrue(host.group_live)
+            with self.assertRaises(OwnerError) as blocked:
+                reopen().startup()
+            self.assertEqual(blocked.exception.code, "resource_conflict")
 
     def test_owned_launch_and_release_allow_a_new_reservation(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:

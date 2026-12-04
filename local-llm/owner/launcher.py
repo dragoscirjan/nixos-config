@@ -157,7 +157,7 @@ class _LlamactlHttp:
         self,
         environment: Mapping[str, str],
         *,
-        verify: Callable[[float], bool] | None = None,
+        verify: Callable[[int, float, str | None], bool] | None = None,
     ):
         port = environment.get("LOCAL_LLM_LLAMACTL_PORT", "")
         key = environment.get("LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY", "")
@@ -174,13 +174,25 @@ class _LlamactlHttp:
         self._verify_endpoint = verify
 
     def _request(
-        self, method: str, path: str, deadline: float, *, body: bytes | None = None
+        self,
+        method: str,
+        path: str,
+        deadline: float,
+        *,
+        body: bytes | None = None,
+        operation_id: str | None = None,
     ) -> bytes:
-        verify = self._verify_endpoint
+        port, verify = self._port, self._verify_endpoint
+        if operation_id is not None and verify is None:
+            raise OwnerError(
+                "backend_failure", "A launcher operation requires a fence."
+            )
         connection = _DeadlineConnection(
-            self._port,
+            port,
             deadline,
-            verify=(lambda: verify(deadline)) if verify is not None else None,
+            verify=(lambda: verify(port, deadline, operation_id))
+            if verify is not None
+            else None,
         )
         try:
             headers = {"Authorization": "Bearer " + self._key}

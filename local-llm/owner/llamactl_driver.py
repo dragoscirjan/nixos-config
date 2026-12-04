@@ -46,8 +46,10 @@ class LocalProcessEvidence(Protocol):
     Management mutation and auto-start paths outside this driver must be disabled.
     """
 
-    def management_endpoint_owned(self, deadline: float) -> bool:
-        """Verify the fixed dispatcher listener after TCP connect, before HTTP bytes."""
+    def management_endpoint_owned(
+        self, port: int, deadline: float, operation_id: str | None = None
+    ) -> bool:
+        """Verify the connected dispatcher and any recorded operation before HTTP."""
         ...
 
     def can_admit(self, profile: Profile, deadline: float) -> bool:
@@ -289,12 +291,18 @@ class LlamactlForegroundDriver:
             raise _unverified()
         if self._checked(profile, deadline) != instance:
             raise _unverified()
-        if self._bindings[profile.pin].operation_fenced:
+        fenced = self._bindings[profile.pin].operation_fenced
+        if fenced:
             self._evidence.record_management_intent(
                 profile, server.operation_id, deadline
             )
-        self._http._request("POST", instance.path + "/stop", deadline)
-        if self._bindings[profile.pin].operation_fenced:
+        self._http._request(
+            "POST",
+            instance.path + "/stop",
+            deadline,
+            operation_id=server.operation_id if fenced else None,
+        )
+        if fenced:
             self._evidence.record_management_reply(
                 profile, server.operation_id, deadline
             )

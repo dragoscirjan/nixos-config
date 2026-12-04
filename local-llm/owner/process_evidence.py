@@ -581,14 +581,25 @@ class DarwinLocalProcessEvidence:
             key: value for key, value in asdict(identity).items() if key != "executable"
         }
 
-    def management_endpoint_owned(self, deadline: float) -> bool:
+    def management_endpoint_owned(
+        self, port: int, deadline: float, operation_id: str | None = None
+    ) -> bool:
+        if port != self._definition.dispatcher.port:
+            return False
         try:
             with self._store.locked(deadline, wait=True):
                 if _definition(self._store) != self._definition:
                     return False
-                _journal(self._store, self._definition, self._host)
-                self._dispatcher(deadline)
-                return True
+                row = _journal(self._store, self._definition, self._host)
+                dispatcher = self._dispatcher(deadline)
+                if operation_id is None:
+                    return True
+                record = row["operations"].get(operation_id)
+                return (
+                    record is not None
+                    and record["management_pending"] is True
+                    and record["dispatcher"] == dispatcher
+                )
         except TimeoutError:
             raise
         except (OwnerError, OSError, ValueError, TypeError, KeyError):

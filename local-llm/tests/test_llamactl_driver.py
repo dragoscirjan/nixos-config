@@ -159,7 +159,9 @@ class LauncherDouble:
             "LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY": "fixture-key",
         }
 
-    def management_endpoint_owned(self, deadline: float) -> bool:
+    def management_endpoint_owned(
+        self, port: int, deadline: float, operation_id: str | None = None
+    ) -> bool:
         return True  # Explicit OS-boundary double, not production admission.
 
     def can_admit(self, profile: Profile, deadline: float) -> bool:
