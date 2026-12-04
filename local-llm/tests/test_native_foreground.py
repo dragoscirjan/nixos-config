@@ -513,6 +513,38 @@ class NativeForegroundTests(unittest.TestCase):
             self.assertIsNone(fixture.worker)
             self.assertEqual(fixture.launcher.actions, ["configure", "start"])
 
+    def test_full_lease_ledger_recovers_only_after_verified_owned_restart(self):
+        with (
+            TemporaryDirectory() as temporary,
+            ExitStack() as cleanup,
+            patch("owner.native_bridge._LEASE_LIMIT", 1),
+        ):
+            fixture = ForegroundFixture(cleanup, Path(temporary).resolve())
+            guard = fixture.guard()
+            original = guard.start(fixture.pin)
+            self.assertEqual(
+                list(guard.generate(fixture.pin, _REQUEST))[-1], b"data: [DONE]\n\n"
+            )
+
+            reopened = fixture.guard()
+            self.assertEqual(reopened.startup(), original)
+            with self.assertRaises(OwnerError) as denied:
+                list(reopened.generate(fixture.pin, _REQUEST))
+            self.assertEqual(denied.exception.code, "admission_denied")
+            reopened.stop(fixture.pin)
+            self.assertIsNone(fixture.guard().startup())
+
+            fresh = fixture.guard()
+            replacement = fresh.start(fixture.pin)
+            self.assertNotEqual(replacement.handle, original.handle)
+            self.assertEqual(
+                list(fresh.generate(fixture.pin, _REQUEST))[-1], b"data: [DONE]\n\n"
+            )
+            fresh.stop(fixture.pin)
+            self.assertEqual(
+                fixture.launcher.actions, ["configure", "start", "stop"] * 2
+            )
+
     def test_unapproved_image_while_idle_invalidates_recovered_readiness(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             fixture = ForegroundFixture(cleanup, Path(temporary).resolve())

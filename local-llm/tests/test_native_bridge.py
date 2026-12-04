@@ -247,39 +247,56 @@ class NativeBridgeTests(unittest.TestCase):
             self.assertEqual(engine.sync_calls, 0)
 
     def test_expired_generation_does_not_prepare_again_or_block_readmission(self):
-        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
-            reopen, engine, _, _, pin = self.setup_guard(cleanup, Path(temporary))
-            guard = reopen()
-            allocation = guard.start(pin)
-            original_recv = _WireSocket.recv_into
-            received = bytearray()
-            expired = []
+        for read_limit in (None, 8):
+            with (
+                self.subTest(read_limit=read_limit),
+                TemporaryDirectory() as temporary,
+                ExitStack() as cleanup,
+            ):
+                reopen, engine, _, _, pin = self.setup_guard(cleanup, Path(temporary))
+                guard = reopen()
+                allocation = guard.start(pin)
+                original_recv = _WireSocket.recv_into
+                received: dict[_WireSocket, bytearray | None] = {}
+                expired = []
 
-            def recv(sock, buffer, nbytes=0, flags=0):
-                size = original_recv(sock, buffer, nbytes, flags)
-                data = bytes(memoryview(buffer)[:size])
-                if data.startswith(b"POST /v1/chat/completions HTTP/") or (
-                    received and not expired
-                ):
-                    received.extend(data)
-                    headers, separator, body = received.partition(b"\r\n\r\n")
-                    for field in headers.splitlines()[1:] if separator else ():
-                        if field.lower().startswith(b"content-length:") and len(
-                            body
-                        ) == int(field.split(b":", 1)[1]):
+                def recv(sock, buffer, nbytes=0, flags=0):
+                    if read_limit is not None:
+                        nbytes = min(nbytes or len(buffer), len(buffer), read_limit)
+                    size = original_recv(sock, buffer, nbytes, flags)
+                    pending = received.setdefault(sock, bytearray())
+                    if pending is None or size == 0:
+                        return size
+                    pending.extend(memoryview(buffer)[:size])
+                    headers, separator, body = pending.partition(b"\r\n\r\n")
+                    if not separator:
+                        return size
+                    request, *fields = headers.split(b"\r\n")
+                    if request != b"POST /v1/chat/completions HTTP/1.1":
+                        received[sock] = None
+                        return size
+                    for field in fields:
+                        name, _, value = field.partition(b":")
+                        if name.lower() == b"content-length" and len(body) == int(
+                            value
+                        ):
+                            received[sock] = None
                             sock.deadline = 0
                             expired.append(True)
-                return size
+                            break
+                    return size
 
-            with patch.object(_WireSocket, "recv_into", recv):
-                with self.assertRaises(OwnerError):
-                    list(guard.generate(pin, REQUEST))
-            self.assertEqual(expired, [True])
-            self.assertEqual(len(engine.inputs), 1)  # Only the preflight token count.
-            self.assertEqual(reopen().startup(), allocation)
-            self.assertEqual(
-                list(reopen().generate(pin, REQUEST))[-1], b"data: [DONE]\n\n"
-            )
+                with patch.object(_WireSocket, "recv_into", recv):
+                    with self.assertRaises(OwnerError):
+                        list(guard.generate(pin, REQUEST))
+                self.assertEqual(expired, [True])
+                self.assertEqual(
+                    len(engine.inputs), 1
+                )  # Only the preflight token count.
+                self.assertEqual(reopen().startup(), allocation)
+                self.assertEqual(
+                    list(reopen().generate(pin, REQUEST))[-1], b"data: [DONE]\n\n"
+                )
 
     def test_stream_write_failure_requires_cleanup_but_not_a_successful_reply(self):
         for wire_marker in (b"Content-Type: text/event-stream", b'"content":"Hello"'):
