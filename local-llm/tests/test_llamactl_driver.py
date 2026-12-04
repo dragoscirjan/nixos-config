@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from collections.abc import Callable
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +47,12 @@ class LauncherDouble:
         self.intent: tuple[str, str] | None = None
         self.owned: OwnedServer | None = None
         self.actions: list[str] = []
+        self.received: list[tuple[str, str]] = []
+        self.wire_start: Callable[[str], None] | None = None
+        self.wire_stop: Callable[[], None] | None = None
+        self.drop_start_reply = False
+        self.drop_stop_reply = False
+        self.serving = False
 
     def _serve(self, server: ThreadingHTTPServer) -> None:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -80,6 +87,7 @@ class LauncherDouble:
                 )
 
             def do_GET(self):
+                fixture.received.append(("GET", self.path))
                 if self.headers.get("Authorization") != "Bearer fixture-key":
                     self._reply(401, b"")
                 elif self.path == "/api/v1/version":
@@ -89,24 +97,58 @@ class LauncherDouble:
                 else:
                     self._reply(404, b"")
 
-            def do_POST(self):
+            def do_PUT(self):
+                fixture.received.append(("PUT", self.path))
                 if self.headers.get("Authorization") != "Bearer fixture-key":
                     self._reply(401, b"")
-                elif (
-                    self.path == "/api/v1/instances/managed-fixture/start"
-                    and fixture.intent
+                    return
+                if self.path != "/api/v1/instances/managed-fixture":
+                    self._reply(404, b"")
+                    return
+                fixture.options = json.loads(
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                )
+                fixture.actions.append("configure")
+                self._details()
+
+            def do_POST(self):
+                fixture.received.append(("POST", self.path))
+                if self.headers.get("Authorization") != "Bearer fixture-key":
+                    self._reply(401, b"")
+                elif self.path == "/api/v1/instances/managed-fixture/start" and (
+                    fixture.intent or fixture.wire_start
                 ):
                     fixture.actions.append("start")
-                    profile, operation = fixture.intent
-                    fixture._serve(fixture.backend)
-                    fixture.owned = OwnedServer(
-                        profile, operation, operation, fixture.backend.server_port
-                    )
+                    if fixture.wire_start:
+                        try:
+                            fixture.wire_start(
+                                fixture.options["backend_options"]["args"][-1]
+                            )
+                        except (OwnerError, OSError):
+                            self._reply(500, b"")
+                            return
+                    else:
+                        assert fixture.intent is not None
+                        profile, operation = fixture.intent
+                        fixture.owned = OwnedServer(
+                            profile, operation, operation, fixture.backend.server_port
+                        )
+                    if not fixture.serving:
+                        fixture._serve(fixture.backend)
+                        fixture.serving = True
                     fixture.status = "running"
+                    if fixture.drop_start_reply:
+                        self.close_connection = True
+                        return
                     self._details()
                 elif self.path == "/api/v1/instances/managed-fixture/stop":
                     fixture.actions.append("stop")
+                    if fixture.wire_stop:
+                        fixture.wire_stop()
                     fixture.status = "stopped"  # Simulate the recorded orphan scenario.
+                    if fixture.drop_stop_reply:
+                        self.close_connection = True
+                        return
                     self._details()
                 else:
                     self._reply(400, b"")
@@ -120,6 +162,11 @@ class LauncherDouble:
             "LOCAL_LLM_LLAMACTL_MANAGEMENT_KEY": "fixture-key",
         }
 
+    def management_endpoint_owned(
+        self, port: int, deadline: float, operation_id: str | None = None
+    ) -> bool:
+        return True  # Explicit OS-boundary double, not production admission.
+
     def can_admit(self, profile: Profile, deadline: float) -> bool:
         return self.admission_granted and self.owned is None
 
@@ -129,6 +176,16 @@ class LauncherDouble:
         self.intent = (profile.pin, operation_id)
         if self.drift_after_intent:
             self.options["command_override"] = "unexpected-command"
+
+    def record_management_intent(
+        self, profile: Profile, operation_id: str, deadline: float
+    ) -> None:
+        pass  # This legacy wire double does not enable operation fencing.
+
+    def record_management_reply(
+        self, profile: Profile, operation_id: str, deadline: float
+    ) -> None:
+        pass
 
     def observe(
         self, profile: Profile, operation_id: str, deadline: float

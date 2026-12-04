@@ -226,6 +226,8 @@ def certified_catalog(
     *,
     cross_provider: bool = False,
     path: Path | None = None,
+    extra_features: tuple[str, ...] = (),
+    native_mtp: bool = False,
 ) -> tuple[Catalog, str, str]:
     data = catalog_fixture()
     provider = data["providers"][0]
@@ -235,10 +237,18 @@ def certified_catalog(
         binding["launcher_instance_id"] = None
     first = data["profiles"][0]
     first["qualification"] = {"tier": "certified", "evidence_ref": "fixture-evidence"}
+    if native_mtp:
+        binding["modes"].append("native-mtp")
+        first["mode"] = {
+            "kind": "native-mtp",
+            "evidence_ref": "fixture-mode",
+            "draft": None,
+            "parameters": {"depth": 1},
+        }
     first["limits"]["startup_ms"] = 10_000
     first["limits"]["release_ms"] = 10_000
     first["limits"]["request_ms"] = 10_000
-    for feature in ("text_chat", "streaming", "cancellation"):
+    for feature in ("text_chat", "streaming", "cancellation", *extra_features):
         first["capabilities"][feature] = {
             "state": "supported",
             "condition_ref": None,

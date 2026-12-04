@@ -332,6 +332,7 @@ class Profile:
     id: str
     revision: str
     provider_id: str
+    provider_kind: str
     resource_id: str
     launcher_instance_id: str | None
     tier: str
@@ -450,6 +451,7 @@ def _profile(value: object, providers: dict[str, JsonObject]) -> Profile:
         profile_id,
         revision,
         provider_id,
+        str(provider["kind"]),
         resource_id,
         instance if isinstance(instance, str) else None,
         tier,
