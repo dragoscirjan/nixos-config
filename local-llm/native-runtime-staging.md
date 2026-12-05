@@ -1,6 +1,6 @@
 # Stage a weightless MLX-LM runtime on macOS
 
-This procedure advances [issue #42](https://github.com/dragoscirjan/nixos-config/issues/42) without starting LM Studio, executing the candidate interpreter, or copying or loading model weights. It covers the `lmstudio-vendor33/mlx-lm` text contract only. The [runtime verifier](owner/native_runtime.py) remains the authority for immutable roots and native dependencies. A staging result does not authorize a launch.
+**Parked experiment.** The [current server scope](server-scope.md) does not require an immutable runtime. [Issue #42](https://github.com/dragoscirjan/nixos-config/issues/42) now tracks serving an MLX model through the server using normal backend operations. This historical procedure staged the guarded candidate without starting LM Studio, executing the candidate interpreter, or copying or loading model weights. It covers the `lmstudio-vendor33/mlx-lm` text contract only. The [runtime verifier](owner/native_runtime.py) remains the authority for immutable roots and native dependencies. A staging result does not authorize a launch.
 
 ## Prepare a private candidate
 

@@ -1,5 +1,7 @@
 # ADR 0001: launcher, provider and admission boundary
 
+**Superseded for new product work** by the [current server scope](server-scope.md). This ADR remains the design record for the existing guarded implementation.
+
 **Status: Accepted — conditional go for the launcher boundary only.** The repository owner approved the scope below on 30 November 2026 for [#18](https://github.com/dragoscirjan/nixos-config/issues/18). This decision does not approve a production deployment or certify a model/provider tuple.
 
 ## Context and scope

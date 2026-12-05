@@ -1,5 +1,7 @@
 # Local LLM platform: T01 decisions and preserved evidence
 
+**Historical decision record.** The [server scope reset](server-scope.md) supersedes these decisions where they conflict. Keep this record and its evidence; do not use it as the active product backlog.
+
 **Status: owner-approved technical contract, 29 November 2026 (PR #32).** Supports the [specification](specification.md) and [acceptance matrix](acceptance-matrix.md) for [#16](https://github.com/dragoscirjan/nixos-config/issues/16). This is a technical decision/evidence record, not a final legal contract or implementation approval.
 
 ## 1. Authority and current state

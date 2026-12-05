@@ -1,5 +1,7 @@
 # Local LLM platform: T01 compatibility specification
 
+**Historical contract.** The [current server scope](server-scope.md) replaces this document as the product specification. The original agreement and identifiers below remain for traceability.
+
 **Status: owner-approved technical contract, 29 November 2026 (PR #32).** This specifies required behavior, not implemented software. Approval covers the clarified single-API contract and initial safety policy; later implementation choices, live tests and system changes remain separately gated.
 
 - Scope authority: [initiative #15](https://github.com/dragoscirjan/nixos-config/issues/15).

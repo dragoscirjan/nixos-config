@@ -1,5 +1,7 @@
 # Local LLM platform: compatibility and acceptance matrix
 
+**Historical acceptance matrix.** Use the [current server release checklist](server-scope.md#accept-the-first-release-slice) for new work. The original check IDs and results remain for traceability, not as release gates.
+
 **Status: owner-approved acceptance contract, 29 November 2026 (PR #32). Full runtime acceptance remains unqualified; preliminary Linux observations do not certify Mac tuples.** Read with the [specification](specification.md) and [decisions and evidence](decisions-and-evidence.md). Scope comes from [#15](https://github.com/dragoscirjan/nixos-config/issues/15); this is the approved T01 / [#16](https://github.com/dragoscirjan/nixos-config/issues/16) acceptance contract.
 
 ## 1. Evidence and certification

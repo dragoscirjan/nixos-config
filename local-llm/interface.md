@@ -1,5 +1,7 @@
 # One interface over the inference tools
 
+**Historical proposal.** The [current server scope](server-scope.md) requires one client-facing server that manages its backends. It does not require LiteLLM, Open WebUI, or a separately deployed gateway and policy layer.
+
 **Recommendation:** use **LiteLLM Proxy for a stable API**, with **Open WebUI as an optional browser interface**. Retain native Mac inference backends and expose only the model configurations that have been qualified. This is a proposed architecture, not an installed configuration. [E17] [E19]
 
 ## 1. Separate the responsibilities
