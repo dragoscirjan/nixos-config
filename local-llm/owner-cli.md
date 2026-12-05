@@ -1,5 +1,7 @@
 # Validate and inspect a Local LLM owner catalog
 
+This guide describes the existing T04 tools. They are not required client interfaces or approval gates for the [current server](server-scope.md).
+
 T04 ([#19](https://github.com/dragoscirjan/nixos-config/issues/19)) adds a Python 3.13 CLI and catalog validator. It does not install runtimes, fetch models, open a listener, or execute inference. No real profile is certified here. The CLI and JSON envelope are provisional until the owner-client protocol decision [D03](decisions-and-evidence.md).
 
 ## Try it without a model or launcher

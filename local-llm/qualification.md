@@ -1,5 +1,7 @@
 # Prepare the local LLM test environment
 
+The shell and reports below are optional development resources, not release gates for the [current server](server-scope.md).
+
 This adds an **optional test shell and a package-version report** for [#17](https://github.com/dragoscirjan/nixos-config/issues/17). It does not start an AI service, download models or change a machine's configuration.
 
 The owner approved #17 work after merging [PR #32](https://github.com/dragoscirjan/nixos-config/pull/32); #16 is complete. The owner also approved the pinned `llamactl` package and requested Linux AMD GPU configuration for Gemma 4 26B-A4B and Qwen3-Coder-30B-A3B. The owner provisioned the tools, then separately authorized Gemma acquisition and a bounded Linux functional test. That test passed; its evidence is below. **The agent did not install/build tools, enter the development shell or apply system configurations. The Mac M5 remains the final qualification target.**

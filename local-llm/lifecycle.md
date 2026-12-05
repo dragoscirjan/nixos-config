@@ -1,5 +1,7 @@
 # Qualify the launcher and lifecycle boundary
 
+**Historical implementation and test evidence.** The [current server scope](server-scope.md) does not require the guarded route below. Reuse relevant backend behavior and smoke evidence without treating the old guard or qualification process as a prerequisite.
+
 **Status: D07 conditionally approved the launcher boundary for #18. Production and model qualification remain open.** The owner combined [#17](https://github.com/dragoscirjan/nixos-config/issues/17) and [#18](https://github.com/dragoscirjan/nixos-config/issues/18) in the existing branch and [PR #33](https://github.com/dragoscirjan/nixos-config/pull/33). This does not authorize merging the PR, installing more providers or downloading more models.
 
 The implementation adds an isolated, weightless native `llamactl` probe, public-CLI acceptance tests and prepared [Mac provider probes](provider-qualification.md). New code follows the owner-approved TDD and coding-with-rules policy. It does not implement the production controller or certify an adapter/model tuple. The separate [Linux Gemma smoke](qualification.md#observed-linux-functional-smoke-test) confirms one short direct-server reply; it is not a launcher-managed model test.
