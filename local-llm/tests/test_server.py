@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -15,11 +16,16 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "server.py"
-FIXTURE = Path(__file__).with_name("fixtures") / "llama_server.py"
+FIXTURES = Path(__file__).with_name("fixtures")
 
 
 class ServerTests(unittest.TestCase):
-    def serve(self, models: dict[str, int] | None = None) -> None:
+    def serve(
+        self,
+        models: dict[str, int] | None = None,
+        *,
+        ollama: dict[str, object] | None = None,
+    ) -> None:
         directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="llm-test-"))
         )
@@ -27,7 +33,7 @@ class ServerTests(unittest.TestCase):
         self.artifact.write_text("fixture, not model weights", encoding="utf-8")
         executable = directory / "llama-server"
         executable.write_text(
-            f"#!{sys.executable}\n{FIXTURE.read_text(encoding='utf-8')}",
+            f"#!{sys.executable}\n{(FIXTURES / 'llama_server.py').read_text(encoding='utf-8')}",
             encoding="utf-8",
         )
         executable.chmod(0o700)
@@ -45,7 +51,8 @@ class ServerTests(unittest.TestCase):
                             "contextSize": size,
                         }
                         for name, size in models.items()
-                    },
+                    }
+                    | (ollama or {}),
                 }
             ),
             encoding="utf-8",
@@ -59,6 +66,7 @@ class ServerTests(unittest.TestCase):
                 text=True,
             )
         )
+        self.app = app
         self.addCleanup(self.stop_server, app)
         if app.stdout is None:
             self.fail("Server stdout pipe is missing")
@@ -122,16 +130,239 @@ class ServerTests(unittest.TestCase):
         except FileNotFoundError:
             return []
 
-    def control(self, command, *args):
-        result = subprocess.run(
+    def control_result(self, command, *args):
+        return subprocess.run(
             [sys.executable, "-B", str(ENTRY), command, self.control_socket, *args],
             capture_output=True,
             text=True,
             timeout=7,
             check=False,
         )
+
+    def control(self, command, *args):
+        result = self.control_result(command, *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_missing_ollama_model_does_not_start_or_mutate_store(self):
+        store = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="llm-store-"))
+        )
+        marker = store / "keep"
+        marker.write_text("unrelated", encoding="utf-8")
+        self.serve(
+            ollama={
+                "gemma": {
+                    "backend": "ollama",
+                    "modelStore": str(store),
+                    "model": "gemma3:1b",
+                    "executable": str(store / "not-started"),
+                    "contextSize": 2048,
+                }
+            }
+        )
+        with self.chat("gemma") as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual(json.load(response)["error"]["code"], "model_unavailable")
+        self.assertEqual(list(store.iterdir()), [marker])
+        self.assertEqual(marker.read_text(encoding="utf-8"), "unrelated")
+        self.assertEqual(self.events(), [])
+
+    def ollama_fixture(
+        self,
+        *,
+        cloud: bool = False,
+        name: str = "gemma",
+        context_override: int | None = None,
+    ) -> tuple[dict[str, object], Path, Path]:
+        root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="llm-ollama-test-"))
+        )
+        executable = root / "ollama"
+        executable.write_text(
+            f"#!{sys.executable}\n{(FIXTURES / 'ollama_server.py').read_text()}",
+            encoding="utf-8",
+        )
+        executable.chmod(0o700)
+        store = root / "installed"
+        (store / "blobs").mkdir(parents=True)
+        manifest = store / "manifests/registry.ollama.ai/library/gemma3/1b"
+        manifest.parent.mkdir(parents=True)
+
+        def blob(data, media_type):
+            digest = hashlib.sha256(data).hexdigest()
+            (store / "blobs" / f"sha256-{digest}").write_bytes(data)
+            return {
+                "digest": f"sha256:{digest}",
+                "mediaType": media_type,
+                "size": len(data),
+            }
+
+        config = (
+            {"remote_host": "https://example.invalid", "remote_model": "gemma3"}
+            if cloud
+            else {}
+        )
+        layers = [blob(b"GGUF-fixture", "application/vnd.ollama.image.model")]
+        if context_override is not None:
+            layers.append(
+                blob(
+                    json.dumps({"num_ctx": context_override, "top_k": 17}).encode(),
+                    "application/vnd.ollama.image.params",
+                )
+            )
+        manifest.write_text(
+            json.dumps(
+                {
+                    "config": blob(
+                        json.dumps(config).encode(),
+                        "application/vnd.docker.container.image.v1+json",
+                    ),
+                    "layers": layers,
+                }
+            ),
+            encoding="utf-8",
+        )
+        unrelated = manifest.parent.with_name("unrelated") / "latest"
+        unrelated.parent.mkdir()
+        unrelated.write_bytes(manifest.read_bytes())
+        profile: dict[str, object] = {
+            name: {
+                "backend": "ollama",
+                "modelStore": str(store),
+                "model": "gemma3:1b",
+                "executable": str(executable),
+                "contextSize": 2048,
+            }
+        }
+        return profile, store, executable.with_suffix(".events")
+
+    def test_ollama_and_llama_cpp_share_url_with_targeted_unload(self):
+        ollama, store, events = self.ollama_fixture()
+
+        def snapshot():
+            return {
+                p.relative_to(store): p.read_bytes()
+                for p in store.rglob("*")
+                if p.is_file()
+            }
+
+        before = snapshot()
+        self.serve({"ripple-fast": 2048}, ollama=ollama)
+        with self.request("GET", "/v1/models") as response:
+            self.assertEqual(
+                [model["id"] for model in json.load(response)["data"]],
+                ["ripple-fast", "gemma"],
+            )
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(json.load(response)["model"], "ripple-fast")
+        with self.chat("gemma") as response:
+            self.assertEqual(response.status, 200)
+            result = json.load(response)
+            self.assertEqual(result["model"], "gemma")
+            self.assertEqual(result["choices"][0]["message"]["content"], "ollama:2048")
+        pid = self.control("start", "gemma")["pid"]
+        with self.chat("gemma", stream=True) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+            frame = json.loads(response.readline()[6:])
+            self.assertEqual(frame["model"], "gemma")
+            self.assertEqual(frame["choices"][0]["delta"]["content"], "ollama:2048")
+            self.assertEqual(response.read(), b"\ndata: [DONE]\n\n")
+        self.assertEqual(self.control("stop")["pid"], pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(
+            events.read_text(encoding="utf-8").splitlines(),
+            ["serve", "load", "chat", "chat", "unload", "absent"],
+        )
+        self.assertEqual(snapshot(), before)
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(json.load(response)["model"], "ripple-fast")
+
+    def test_ollama_unload_confirmation_retries_transient_inventory_error(self):
+        name = "retry-poll"
+        ollama, _, events = self.ollama_fixture(name=name)
+        self.serve(ollama=ollama)
+        pid = self.control("start", name)["pid"]
+        self.assertEqual(self.control("stop")["pid"], pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(
+            events.read_text().splitlines()[-3:], ["unload", "poll-error", "absent"]
+        )
+
+    def test_failed_ollama_stop_keeps_daemon_for_retry(self):
+        name = "retry-stop"
+        ollama, _, events = self.ollama_fixture(name=name)
+        self.serve(ollama=ollama)
+        pid = self.control("start", name)["pid"]
+        self.assertNotEqual(self.control_result("stop").returncode, 0)
+        os.kill(pid, 0)
+        self.assertEqual(self.control("start", name)["pid"], pid)
+        self.assertEqual(self.control("stop")["pid"], pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(
+            events.read_text().splitlines()[-3:], ["unload-error", "unload", "absent"]
+        )
+
+    def test_ollama_stop_retry_confirms_empty_inventory_without_replaying_unload(self):
+        name = "lost-ack"
+        ollama, _, events = self.ollama_fixture(name=name)
+        self.serve(ollama=ollama)
+        pid = self.control("start", name)["pid"]
+        self.assertNotEqual(self.control_result("stop").returncode, 0)
+        os.kill(pid, 0)
+        self.assertEqual(self.control("stop")["pid"], pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(
+            events.read_text().splitlines(), ["serve", "load", "unload-error", "absent"]
+        )
+
+    def test_server_shutdown_reaps_ollama_when_explicit_unload_keeps_failing(self):
+        name = "unload-denied"
+        ollama, _, _ = self.ollama_fixture(name=name)
+        self.serve(ollama=ollama)
+        pid = self.control("start", name)["pid"]
+        self.assertIn(
+            "Ollama unload was not confirmed", self.control_result("stop").stderr
+        )
+        os.kill(pid, 0)
+        self.stop_server(self.app)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_ollama_chat_uses_profile_context_even_with_conflicting_model_defaults(
+        self,
+    ):
+        ollama, store, _ = self.ollama_fixture(context_override=4096)
+        source = {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+        self.serve(ollama=ollama)
+        with self.chat("gemma") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response)["choices"][0]["message"]["content"],
+                "ollama:2048:top_k=17",
+            )
+        with self.chat("gemma", stream=True) as response:
+            frame = json.loads(response.readline()[6:])
+            self.assertEqual(
+                frame["choices"][0]["delta"]["content"], "ollama:2048:top_k=17"
+            )
+            self.assertEqual(response.read(), b"\ndata: [DONE]\n\n")
+        self.assertEqual(
+            {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}, source
+        )
+
+    def test_remote_ollama_manifest_is_not_launched(self):
+        ollama, _, events = self.ollama_fixture(cloud=True)
+        self.serve(ollama=ollama)
+        with self.chat("gemma") as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual(json.load(response)["error"]["code"], "model_unavailable")
+        self.assertFalse(events.exists())
 
     def test_lists_configured_models_without_starting_backend(self):
         self.serve()
