@@ -1,10 +1,10 @@
-# Run the Local LLM server with Ripple
+# Run the Local LLM server
 
-Use one loopback URL to list and select configured models from a standard OpenAI client. For [#21](https://github.com/dragoscirjan/nixos-config/issues/21), the server manages a local llama.cpp process. It does not install llama.cpp, download weights, or need Nix packaging or the old guard.
+Use one loopback URL to list and select configured models from a standard OpenAI client. The server manages llama.cpp for [#21](https://github.com/dragoscirjan/nixos-config/issues/21) and Ollama for [#23](https://github.com/dragoscirjan/nixos-config/issues/23). It does not install either backend, download weights, or need Nix packaging or the old guard.
 
 ## Start the server and send a request
 
-1. Use Python 3.13 and an existing `llama-server` executable and Ripple GGUF. The server needs no third-party Python packages. Copy [the example configuration](ripple.example.json) to a file outside the repository. Replace both `/path/to/` values with the absolute paths on your machine. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot, with no draft model configured.
+1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure Ollama, use [the Ollama steps](#add-an-installed-ollama-model) instead.
 2. From the repository root, set `CONFIG` to your config file and start the server:
 
    ```sh
@@ -46,6 +46,16 @@ Add a second entry under `models` to give the same weights another name with a d
 
 The inference API listens only on IPv4 loopback and is accessible to other local processes. Do not expose it through a network proxy. Operator commands use a separate Unix socket in the server's private temporary directory. If the socket path is too long, set `TMPDIR` to a shorter temporary directory you trust. Graceful shutdown stops the owned child; forced termination, crash recovery, and GPU memory measurement are outside this MVP.
 
+## Add an installed Ollama model
+
+Use an existing `ollama` executable (tested with `0.31.1`) and an installed local library model, such as `gemma3:1b`. The server starts a dedicated loopback daemon. It does not use or stop an existing Ollama app or daemon.
+
+1. Copy [the two-backend example](ollama.example.json) outside the repository. Set `gemma.executable` and `gemma.modelStore` under `models` to absolute paths. The default Ollama store is usually `$HOME/.ollama/models`; enter the full path, not `$HOME` or `~`. Fill in the Ripple paths, or remove `ripple` from `models` to serve only Ollama.
+2. If the Local LLM server is already running, stop it with Ctrl-C before changing the configuration. Start it with the same `serve` command above and point the client at the emitted `url`. The model list includes `gemma` (and `ripple` if configured). Change both `model="ripple"` values in the client example to `model="gemma"` to send requests to Ollama. Choosing a model does not change the URL.
+3. In a second terminal at the repository root, set `CONTROL_SOCKET` to the new `controlSocket` value. To load Gemma before sending a request, run `python3.13 local-llm/server.py start "$CONTROL_SOCKET" gemma`. It prints the daemon PID. To unload Gemma and stop only the owned daemon, run `python3.13 local-llm/server.py stop "$CONTROL_SOCKET"`. The command confirms unload and prints the stopped PID. The public server remains available.
+
+The server stages one manifest in a temporary directory, links to the installed blob files, and disables cloud features and pruning. A missing model, missing blob, or remote manifest returns `404 model_unavailable`. Check `modelStore` and the installed tag before retrying. The server does not pull, delete, or substitute models. Selecting a different configured backend stops the current one first.
+
 ## Verification
 
 Run the deterministic tests without llama.cpp or weights:
@@ -57,3 +67,5 @@ python3.13 -B -m unittest discover -s local-llm/tests -p test_server.py
 **Observed on Darwin ARM64:** The Python 3.13.13 server ran llama.cpp `b12597` with `Ripple-65B-Preview-Q4_K_M.gguf`. The external test client was the official OpenAI Node SDK 7.59.0. Both SHA-256 values matched the [PR #41 runtime and artifact record](lifecycle.md#approved-managed-ripple-smoke-on-darwin-arm64). This run used target-only mode, one slot, a 2,048-token context, and at most 96 output tokens per request.
 
 The SDK listed `ripple`, completed a non-streaming request that cold-started Ripple, and completed a separate streaming request (39 chunks, including a finish reason). The operator stopped the backend, and a PID probe confirmed it had exited. The operator then started a different PID. The same SDK client completed another non-streaming request without changing its base URL. Teardown verified that the application and restarted backend exited. The fixture suite, not this live run, verified upstream closure on disconnect and SSE `[DONE]` forwarding.
+
+**Ollama on Darwin ARM64:** The same Python version and external OpenAI SDK listed both configured names, then streamed a Gemma reply through the public URL (three chunks, including a finish reason). The dedicated daemon reported Ollama `0.31.1`, a 2,048-token context, and the installed `gemma3:1b` manifest SHA-256 `97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c`. The operator stop confirmed unload and the daemon PID was gone. The original store's paths and file metadata were unchanged, and the five referenced blob hashes matched before and after the test. This run loaded Gemma only; fixtures verified switching requests between the backends.
