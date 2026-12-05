@@ -4,41 +4,40 @@ Use one loopback URL to list and select configured models from a standard OpenAI
 
 ## Start the server and send a request
 
-1. Use Node.js 24 and an existing `llama-server` executable and Ripple GGUF. Copy [the example configuration](ripple.example.json) to a file outside the repository. Replace both `/path/to/` values with the absolute paths on your machine. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot, with no draft model configured.
+1. Use Python 3.13 and an existing `llama-server` executable and Ripple GGUF. The server needs no third-party Python packages. Copy [the example configuration](ripple.example.json) to a file outside the repository. Replace both `/path/to/` values with the absolute paths on your machine. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot, with no draft model configured.
 2. From the repository root, set `CONFIG` to your config file and start the server:
 
    ```sh
-   node local-llm/server.mjs serve "$CONFIG"
+   python3.13 local-llm/server.py serve "$CONFIG"
    ```
 
    The first line is JSON containing `url` and `controlSocket`. The default URL is `http://127.0.0.1:8080/v1`. The model is not loaded until a request selects it or the operator starts it. Keep this terminal open.
-3. Set your OpenAI client's base URL to `url` and select `ripple`. The server does not check the SDK API key; use a placeholder, not a cloud credential. For example, from a client environment that already has the official `openai` Node package:
+3. Set your OpenAI client's base URL to `url` and select `ripple`. The server does not check the SDK API key; use a placeholder, not a cloud credential. For example, from a client environment that already has the official Python `openai` package:
 
-   ```js
-   import OpenAI from 'openai';
+   ```python
+   from openai import OpenAI
 
-   const client = new OpenAI({ baseURL: 'http://127.0.0.1:8080/v1', apiKey: 'local', maxRetries: 0 });
-   console.log((await client.models.list()).data.map(model => model.id));
-   const request = {
-     model: 'ripple', max_tokens: 96,
-     messages: [{ role: 'user', content: 'Reply with a short greeting.' }],
-   };
-   const completion = await client.chat.completions.create(request);
-   console.log(completion.choices[0].message.content);
-   const stream = await client.chat.completions.create({ ...request, stream: true });
-   for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.content ?? '');
-   console.log();
+   with OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local", max_retries=0) as client:
+       print([model.id for model in client.models.list().data])
+       messages = [{"role": "user", "content": "Reply with a short greeting."}]
+       completion = client.chat.completions.create(model="ripple", messages=messages, max_tokens=96)
+       print(completion.choices[0].message.content)
+       with client.chat.completions.create(model="ripple", messages=messages, max_tokens=96, stream=True) as stream:
+           for chunk in stream:
+               if chunk.choices:
+                   print(chunk.choices[0].delta.content or "", end="", flush=True)
+       print()
    ```
 
-   `GET /v1/models` lists configured names, not loaded models. The first chat request can take longer because it waits up to three minutes for the backend and model. Chat requests have a 1 MiB JSON body limit and a ten-minute deadline, including startup. This MVP supports text messages with `system`, `user`, and `assistant` roles and the `stream`, `max_tokens`, `temperature`, and `top_p` options. Other options, such as tools and multimodal input, are rejected.
+   `GET /v1/models` lists configured names, not loaded models. The first chat request can take longer because it waits up to three minutes for the backend and model. Send a JSON body with `Content-Length` of at most 1 MiB. A model operation has a ten-minute deadline, including startup. This MVP supports text messages with `system`, `user`, and `assistant` roles and the `stream`, `max_tokens`, `temperature`, and `top_p` options. Other options, such as tools and multimodal input, are rejected.
 
 ## Stop or restart the backend without changing the URL
 
 Set `CONTROL_SOCKET` to the `controlSocket` value from startup. From a second terminal in the repository root, run:
 
 ```sh
-node local-llm/server.mjs stop "$CONTROL_SOCKET"
-node local-llm/server.mjs start "$CONTROL_SOCKET" ripple
+python3.13 local-llm/server.py stop "$CONTROL_SOCKET"
+python3.13 local-llm/server.py start "$CONTROL_SOCKET" ripple
 ```
 
 `stop` waits for the owned process to exit and prints its PID (`null` if there was no owned process). For this backend, stopping the process unloads the model. `start` waits for readiness and prints the current PID. You can instead leave the backend stopped until the next chat request. The public URL and client configuration do not change. Use Ctrl-C in the server terminal to stop both the server and its backend.
@@ -52,9 +51,9 @@ The inference API listens only on IPv4 loopback and is accessible to other local
 Run the deterministic tests without llama.cpp or weights:
 
 ```sh
-node --test local-llm/tests/server.test.mjs
+python3.13 -B -m unittest discover -s local-llm/tests -p test_server.py
 ```
 
-**Observed on Darwin ARM64:** Node.js 24.16.0 and the official OpenAI Node SDK 7.59.0 used the public endpoint with llama.cpp `b12597` and `Ripple-65B-Preview-Q4_K_M.gguf`. Both SHA-256 values matched the [PR #41 runtime and artifact record](lifecycle.md#approved-managed-ripple-smoke-on-darwin-arm64). This run used target-only mode, one slot, a 2,048-token context, and at most 96 output tokens per request.
+**Observed on Darwin ARM64:** The Python 3.13.13 server ran llama.cpp `b12597` with `Ripple-65B-Preview-Q4_K_M.gguf`. The external test client was the official OpenAI Node SDK 7.59.0. Both SHA-256 values matched the [PR #41 runtime and artifact record](lifecycle.md#approved-managed-ripple-smoke-on-darwin-arm64). This run used target-only mode, one slot, a 2,048-token context, and at most 96 output tokens per request.
 
 The SDK listed `ripple`, completed a non-streaming request that cold-started Ripple, and completed a separate streaming request (39 chunks, including a finish reason). The operator stopped the backend, and a PID probe confirmed it had exited. The operator then started a different PID. The same SDK client completed another non-streaming request without changing its base URL. Teardown verified that the application and restarted backend exited. The fixture suite, not this live run, verified upstream closure on disconnect and SSE `[DONE]` forwarding.
