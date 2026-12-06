@@ -26,6 +26,14 @@ from backend_process import (
     Worker,
 )
 from llama_backend import LlamaBackend, Profile
+from lm_studio_backend import (
+    LMStudioBackend,
+    LMStudioError,
+    LMStudioModelUnavailable,
+    LMStudioProfile,
+    LMStudioSession,
+    LMStudioUnloadUnconfirmed,
+)
 from ollama_backend import (
     ALIASES,
     MODEL_IDS,
@@ -35,11 +43,27 @@ from ollama_backend import (
     UnloadUnconfirmed,
 )
 
-ModelProfile = Profile | OllamaProfile
+ModelProfile = Profile | OllamaProfile | LMStudioProfile
 
 
 def absolute_path(value: object) -> bool:
     return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
+
+
+def read_lm_studio_token(path: str) -> str:
+    try:
+        with Path(path).open("rb") as file:
+            raw = file.read(4097)
+        token = raw.decode("ascii").strip()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("Cannot read the LM Studio tokenFile.") from exc
+    if (
+        len(raw) > 4096
+        or not token
+        or any(not 33 <= ord(char) <= 126 for char in token)
+    ):
+        raise ValueError("The LM Studio tokenFile must contain one ASCII token.")
+    return token
 
 
 def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
@@ -60,11 +84,35 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
             not isinstance(profile, dict)
             or type(size := profile.get("contextSize")) is not int
             or not 1 <= size <= 2147483647
-            or not absolute_path(profile.get("executable"))
         ):
-            raise ValueError(
-                "Each model needs an absolute executable path and a positive contextSize."
-            )
+            raise ValueError("Each model needs a positive contextSize.")
+        if profile.get("backend") == "lm-studio":
+            if (
+                set(profile)
+                - {"backend", "serverPort", "model", "contextSize", "tokenFile"}
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
+                or type(server_port := profile.get("serverPort")) is not int
+                or not 1 <= server_port <= 65535
+                or server_port == port
+                or not isinstance(key := profile.get("model"), str)
+                or not 1 <= len(key) <= 512
+                or not key.isprintable()
+                or key != key.strip()
+            ):
+                raise ValueError(
+                    "Configure an LM Studio model key and a separate loopback serverPort."
+                )
+            token = None
+            if "tokenFile" in profile:
+                if not absolute_path(token_file := profile["tokenFile"]):
+                    raise ValueError(
+                        "Use an absolute path for the LM Studio tokenFile."
+                    )
+                token = read_lm_studio_token(token_file)
+            profiles[name] = LMStudioProfile(server_port, key, size, token)
+            continue
+        if not absolute_path(profile.get("executable")):
+            raise ValueError("llama.cpp and Ollama need an absolute executable path.")
         if (
             profile.get("backend") == "llama.cpp"
             and set(profile) == {"backend", "executable", "artifact", "contextSize"}
@@ -86,7 +134,7 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
             )
         else:
             raise ValueError(
-                "Configure a llama.cpp artifact or an Ollama local model and modelStore."
+                "Configure a llama.cpp artifact, an Ollama local model, or an LM Studio model."
             )
     return port, profiles
 
@@ -165,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 "backend_stop_unconfirmed",
                 "Ollama unload was not confirmed. Retry stop.",
             )
+        except LMStudioUnloadUnconfirmed as exc:
+            self.api_error(503, "backend_stop_unconfirmed", str(exc))
         except (OSError, http.client.HTTPException):
             self.api_error(
                 502,
@@ -224,7 +274,8 @@ class Service:
         self.profiles = profiles
         self.llama = LlamaBackend(runtime)
         self.ollama = OllamaBackend(runtime)
-        self.backend: LlamaBackend | OllamaBackend | None = None
+        self.lm_studio = LMStudioBackend()
+        self.backend: LlamaBackend | OllamaBackend | LMStudioBackend | None = None
         self.lock = Lock()
         self.stopped = stopped
 
@@ -277,20 +328,31 @@ class Service:
         else:
             self.stop()
 
-    def start(self, name: object, cancel: Cancellation) -> Worker:
+    def start(self, name: object, cancel: Cancellation) -> Worker | LMStudioSession:
         if not isinstance(name, str) or name not in self.profiles:
             raise ApiError(
                 404, "model_not_found", "The requested model is not configured."
             )
         profile = self.profiles[name]
-        backend = self.ollama if isinstance(profile, OllamaProfile) else self.llama
+        if isinstance(profile, LMStudioProfile):
+            backend = self.lm_studio
+        elif isinstance(profile, OllamaProfile):
+            backend = self.ollama
+        else:
+            backend = self.llama
         if self.backend is not backend:
             self.stop()
             self.backend = backend
         try:
+            if isinstance(profile, LMStudioProfile):
+                return self.lm_studio.start(name, profile, cancel)
             if isinstance(profile, OllamaProfile):
                 return self.ollama.start(name, profile, cancel)
             return self.llama.start(name, profile, cancel)
+        except LMStudioModelUnavailable as exc:
+            raise ApiError(404, "model_unavailable", str(exc)) from exc
+        except LMStudioError as exc:
+            raise ApiError(503, "backend_start_failed", str(exc)) from exc
         except ModelUnavailable as exc:
             raise ApiError(
                 404,
@@ -418,7 +480,7 @@ def serve(path: Path) -> None:
                             raise ApiError(
                                 status,
                                 "backend_rejected_request",
-                                "llama-server did not accept the completion request.",
+                                "The backend did not accept the completion request.",
                             )
                         media = (
                             "text/event-stream"
@@ -454,7 +516,8 @@ def serve(path: Path) -> None:
                 body = self.read_json()
                 name = body.get("model") if isinstance(body, dict) else None
                 with service.operation(self.connection) as cancel:
-                    pid = service.start(name, cancel).process.pid
+                    worker = service.start(name, cancel)
+                    pid = worker.process.pid if isinstance(worker, Worker) else None
             elif self.command == "POST" and self.path == "/stop":
                 self.read_json()
                 with service.operation(self.connection):

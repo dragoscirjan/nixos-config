@@ -4,7 +4,7 @@ import http.client
 import socket
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from threading import Event, Lock
 
@@ -72,7 +72,6 @@ class Worker:
                 self.process.wait(timeout=3)
         return self.process.pid
 
-    @contextmanager
     def request(
         self,
         path: str,
@@ -80,29 +79,40 @@ class Worker:
         *,
         timeout: float,
         body: bytes | None = None,
-    ) -> Iterator[http.client.HTTPResponse]:
-        cancel.check()
-        # One connection and one request. No redirects or POST replay.
-        connection = http.client.HTTPConnection(
-            LOOPBACK, self.port, timeout=min(timeout, 2)
+    ) -> AbstractContextManager[http.client.HTTPResponse]:
+        return backend_request(
+            self.port, path, cancel, timeout=timeout, body=body, key=self.key
         )
-        headers = {"Connection": "close"}
-        if self.key is not None:
-            headers["Authorization"] = f"Bearer {self.key}"
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        try:
-            connection.connect()
-            transport = connection.sock
-            if transport is None:
-                raise ConnectionError("Backend connection unavailable.")
-            transport.settimeout(timeout)
-            # Keep the actual socket even when HTTPConnection hands it to a close-delimited response.
-            with cancel.watch(transport):
-                connection.request(
-                    "GET" if body is None else "POST", path, body, headers
-                )
-                with connection.getresponse() as response:
-                    yield response
-        finally:
-            connection.close()
+
+
+@contextmanager
+def backend_request(
+    port: int,
+    path: str,
+    cancel: Cancellation,
+    *,
+    timeout: float,
+    body: bytes | None = None,
+    key: str | None = None,
+) -> Iterator[http.client.HTTPResponse]:
+    cancel.check()
+    # One connection and one request. No redirects or POST replay.
+    connection = http.client.HTTPConnection(LOOPBACK, port, timeout=min(timeout, 2))
+    headers = {"Connection": "close"}
+    if key is not None:
+        headers["Authorization"] = f"Bearer {key}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    try:
+        connection.connect()
+        transport = connection.sock
+        if transport is None:
+            raise ConnectionError("Backend connection unavailable.")
+        transport.settimeout(timeout)
+        # Keep the actual socket even when HTTPConnection hands it to a close-delimited response.
+        with cancel.watch(transport):
+            connection.request("GET" if body is None else "POST", path, body, headers)
+            with connection.getresponse() as response:
+                yield response
+    finally:
+        connection.close()
