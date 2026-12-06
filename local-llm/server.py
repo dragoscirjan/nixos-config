@@ -17,19 +17,31 @@ from socketserver import ThreadingUnixStreamServer
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore, Event, Lock, Thread
 
-from llama_backend import (
+from backend_process import (
     LOOPBACK,
     MAX_JSON,
     Cancellation,
     Cancelled,
-    LlamaBackend,
-    Profile,
     StartupError,
     Worker,
 )
+from llama_backend import LlamaBackend, Profile
+from ollama_backend import (
+    ALIASES,
+    MODEL_IDS,
+    ModelUnavailable,
+    OllamaBackend,
+    OllamaProfile,
+)
+
+ModelProfile = Profile | OllamaProfile
 
 
-def read_config(path: Path) -> tuple[int, dict[str, Profile]]:
+def absolute_path(value: object) -> bool:
+    return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
+
+
+def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
     config = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or set(config) - {"port", "models"}:
         raise ValueError("Expected a JSON configuration with port and models.")
@@ -41,26 +53,40 @@ def read_config(path: Path) -> tuple[int, dict[str, Profile]]:
         or not models
     ):
         raise ValueError("Configure a valid port and at least one named model.")
-    profiles = {}
+    profiles: dict[str, ModelProfile] = {}
     for name, profile in models.items():
         if (
-            not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
-            or not isinstance(profile, dict)
-            or set(profile) != {"backend", "executable", "artifact", "contextSize"}
-            or profile["backend"] != "llama.cpp"
-            or type(size := profile["contextSize"]) is not int
+            not isinstance(profile, dict)
+            or type(size := profile.get("contextSize")) is not int
             or not 1 <= size <= 2147483647
-            or not all(
-                isinstance(value, str)
-                and "\0" not in value
-                and Path(value).is_absolute()
-                for value in (profile["executable"], profile["artifact"])
-            )
+            or not absolute_path(profile.get("executable"))
         ):
             raise ValueError(
-                "Each model needs llama.cpp, absolute paths and a positive contextSize."
+                "Each model needs an absolute executable path and a positive contextSize."
             )
-        profiles[name] = Profile(profile["executable"], profile["artifact"], size)
+        if (
+            profile.get("backend") == "llama.cpp"
+            and set(profile) == {"backend", "executable", "artifact", "contextSize"}
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
+            and absolute_path(profile.get("artifact"))
+        ):
+            profiles[name] = Profile(profile["executable"], profile["artifact"], size)
+        elif (
+            profile.get("backend") == "ollama"
+            and set(profile)
+            == {"backend", "executable", "modelStore", "model", "contextSize"}
+            and ALIASES.fullmatch(name)
+            and absolute_path(profile.get("modelStore"))
+            and isinstance(model := profile.get("model"), str)
+            and MODEL_IDS.fullmatch(model)
+        ):
+            profiles[name] = OllamaProfile(
+                profile["executable"], Path(profile["modelStore"]), model, size
+            )
+        else:
+            raise ValueError(
+                "Configure a llama.cpp artifact or an Ollama local model and modelStore."
+            )
     return port, profiles
 
 
@@ -186,10 +212,12 @@ class PublicServer(ThreadingHTTPServer):
 
 class Service:
     def __init__(
-        self, profiles: dict[str, Profile], runtime: Path, stopped: Event
+        self, profiles: dict[str, ModelProfile], runtime: Path, stopped: Event
     ) -> None:
         self.profiles = profiles
-        self.backend = LlamaBackend(runtime)
+        self.llama = LlamaBackend(runtime)
+        self.ollama = OllamaBackend(runtime)
+        self.backend: LlamaBackend | OllamaBackend | None = None
         self.lock = Lock()
         self.stopped = stopped
 
@@ -229,18 +257,38 @@ class Service:
             self.lock.release()
             watcher.join()
 
+    def stop(self) -> int | None:
+        if self.backend is None:
+            return None
+        pid = self.backend.stop()
+        self.backend = None
+        return pid
+
     def start(self, name: object, cancel: Cancellation) -> Worker:
         if not isinstance(name, str) or name not in self.profiles:
             raise ApiError(
                 404, "model_not_found", "The requested model is not configured."
             )
+        profile = self.profiles[name]
+        backend = self.ollama if isinstance(profile, OllamaProfile) else self.llama
+        if self.backend is not backend:
+            self.stop()
+            self.backend = backend
         try:
-            return self.backend.start(name, self.profiles[name], cancel)
+            if isinstance(profile, OllamaProfile):
+                return self.ollama.start(name, profile, cancel)
+            return self.llama.start(name, profile, cancel)
+        except ModelUnavailable as exc:
+            raise ApiError(
+                404,
+                "model_unavailable",
+                "The configured Ollama model is not available locally.",
+            ) from exc
         except StartupError as exc:
             raise ApiError(
                 503,
                 "backend_start_failed",
-                "llama-server could not start or did not report the configured model ready.",
+                "The backend could not start or did not report the configured model ready.",
             ) from exc
 
 
@@ -397,7 +445,7 @@ def serve(path: Path) -> None:
             elif self.command == "POST" and self.path == "/stop":
                 self.read_json()
                 with service.operation(self.connection):
-                    pid = service.backend.stop()
+                    pid = service.stop()
             else:
                 super().dispatch()
                 return
@@ -441,7 +489,7 @@ def serve(path: Path) -> None:
                 for thread in threads:
                     thread.join()
                 with service.lock:
-                    service.backend.stop()
+                    service.stop()
 
 
 class UnixClient(http.client.HTTPConnection):

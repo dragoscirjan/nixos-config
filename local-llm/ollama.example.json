@@ -1,0 +1,18 @@
+{
+  "port": 8080,
+  "models": {
+    "ripple": {
+      "backend": "llama.cpp",
+      "executable": "/path/to/llama-server",
+      "artifact": "/path/to/Ripple-65B-Preview-Q4_K_M.gguf",
+      "contextSize": 2048
+    },
+    "gemma": {
+      "backend": "ollama",
+      "executable": "/path/to/ollama",
+      "modelStore": "/path/to/.ollama/models",
+      "model": "gemma3:1b",
+      "contextSize": 2048
+    }
+  }
+}
