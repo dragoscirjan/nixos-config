@@ -19,8 +19,16 @@ if store.parent != home or home == executable.parent:
     raise SystemExit(18)
 (manifest,) = list((store / "manifests").glob("*/*/*/*"))
 alias = manifest.parent.name
-digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+contents = manifest.read_bytes()
+digest = hashlib.sha256(contents).hexdigest()
+parameters = {"num_ctx": int(os.environ["OLLAMA_CONTEXT_LENGTH"])}
+for layer in json.loads(contents)["layers"]:
+    if layer.get("mediaType") == "application/vnd.ollama.image.params":
+        blob = store / "blobs" / layer["digest"].replace(":", "-")
+        parameters.update(json.loads(blob.read_bytes()))
 loaded = False
+poll_failed = False
+unload_failed = False
 
 
 def record(event):
@@ -38,11 +46,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        global poll_failed
         if self.path == "/api/tags":
             self.respond(
                 200, {"models": [{"name": alias + ":latest", "digest": digest}]}
             )
         elif self.path == "/api/ps":
+            if not loaded and alias == "retry-poll" and not poll_failed:
+                poll_failed = True
+                record("poll-error")
+                self.respond(500, {})
+                return
             if not loaded:
                 record("absent")
             models = [{"name": alias + ":latest", "digest": digest}] if loaded else []
@@ -52,19 +66,33 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(404, {})
 
     def do_POST(self):
-        global loaded
+        global loaded, unload_failed
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if body.get("model") != alias:
             self.respond(404, {})
         elif self.path == "/api/generate" and body.get("prompt") == "":
-            loaded = body.get("keep_alive") != 0
+            stopping = body.get("keep_alive") == 0
+            if (
+                stopping
+                and alias in ("retry-stop", "lost-ack", "unload-denied")
+                and (not unload_failed or alias == "unload-denied")
+            ):
+                unload_failed = True
+                if alias == "lost-ack":
+                    loaded = False
+                record("unload-error")
+                self.respond(500, {})
+                return
+            loaded = not stopping
             record("load" if loaded else "unload")
             self.respond(
                 200, {"done": True, "done_reason": "load" if loaded else "unload"}
             )
         elif self.path == "/v1/chat/completions" and loaded:
             record("chat")
-            answer = f"ollama:{os.environ['OLLAMA_CONTEXT_LENGTH']}"
+            answer = f"ollama:{parameters['num_ctx']}"
+            if "top_k" in parameters:
+                answer += f":top_k={parameters['top_k']}"
             if body.get("stream"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")

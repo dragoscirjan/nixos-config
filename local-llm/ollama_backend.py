@@ -25,6 +25,7 @@ ALIASES = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 MODEL_IDS = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}:[a-z0-9][a-z0-9_.-]{0,63}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 MODEL_LIBRARY = Path("manifests/registry.ollama.ai/library")
+PARAMS = "application/vnd.ollama.image.params"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,10 @@ class ModelUnavailable(StartupError):
     pass
 
 
+class UnloadUnconfirmed(OSError):
+    pass
+
+
 def read_metadata(path: Path) -> bytes:
     with path.open("rb") as file:
         data = file.read(MAX_JSON + 1)
@@ -47,7 +52,9 @@ def read_metadata(path: Path) -> bytes:
     return data
 
 
-def local_files(profile: OllamaProfile) -> tuple[bytes, tuple[Path, ...]]:
+def local_files(
+    profile: OllamaProfile,
+) -> tuple[bytes, tuple[Path, ...], tuple[str, bytes] | None]:
     name, tag = profile.model.split(":")
     try:
         manifests = (profile.store / MODEL_LIBRARY).resolve(strict=True)
@@ -78,7 +85,34 @@ def local_files(profile: OllamaProfile) -> tuple[bytes, tuple[Path, ...]]:
         metadata_config = json.loads(read_metadata(blobs[0]))
         if metadata_config.get("remote_host") or metadata_config.get("remote_model"):
             raise ValueError("Cloud models are not supported.")
-        return data, tuple(blobs)
+        context_layer = None
+        for index, (layer, blob) in enumerate(zip(layers, blobs[1:], strict=True)):
+            if layer.get("mediaType") == PARAMS:
+                options = json.loads(read_metadata(blob))
+                if not isinstance(options, dict):
+                    raise ValueError("Invalid Ollama model parameters.")
+                if "num_ctx" in options:
+                    context_layer = index, options
+        if context_layer is not None:
+            index, options = context_layer
+            context = options["num_ctx"]
+            if type(context) is not int or context != profile.context_size:
+                # Ollama applies model options after daemon defaults. Change only the staged
+                # parameters, so OpenAI chat and native preload use the same context.
+                options["num_ctx"] = profile.context_size
+                parameters = json.dumps(options).encode()
+                digest = hashlib.sha256(parameters).hexdigest()
+                layers[index] = {
+                    **layers[index],
+                    "digest": f"sha256:{digest}",
+                    "size": len(parameters),
+                }
+                return (
+                    json.dumps(metadata).encode(),
+                    tuple(blobs),
+                    (f"sha256-{digest}", parameters),
+                )
+        return data, tuple(blobs), None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ModelUnavailable from exc
 
@@ -97,8 +131,10 @@ def provider_json(
     return value
 
 
-def list_models(worker: Worker, path: str, cancel: Cancellation) -> list[dict]:
-    models = provider_json(worker, path, cancel).get("models")
+def list_models(
+    worker: Worker, path: str, cancel: Cancellation, *, timeout: float = 2
+) -> list[dict]:
+    models = provider_json(worker, path, cancel, timeout=timeout).get("models")
     if not isinstance(models, list) or not all(
         isinstance(item, dict) for item in models
     ):
@@ -119,16 +155,22 @@ class OllamaBackend:
             and self.worker.process.poll() is None
         ):
             return self.worker
-        manifest, blobs = local_files(profile)
+        manifest, blobs, override = local_files(profile)
         self.stop()
         try:
             store = self.home / "models"
             staged = store / MODEL_LIBRARY / name / "latest"
             staged.parent.mkdir(parents=True)
             staged.write_bytes(manifest)
-            (store / "blobs").mkdir()
+            staged_blobs = store / "blobs"
+            staged_blobs.mkdir()
+            if override is not None:
+                filename, data = override
+                with (staged_blobs / filename).open("xb") as file:
+                    file.write(data)
             for blob in set(blobs):
-                (store / "blobs" / blob.name).symlink_to(blob)
+                if override is None or blob.name != override[0]:
+                    (staged_blobs / blob.name).symlink_to(blob)
             port = available_port()
             env = {
                 key: value
@@ -212,37 +254,62 @@ class OllamaBackend:
             return
         raise StartupError
 
+    @staticmethod
+    def confirm_unload(worker: Worker) -> None:
+        cancel = Cancellation()
+        try:
+            if not list_models(worker, "/api/ps", cancel):
+                return  # The previous stop may have unloaded it even if we lost the reply.
+        except (OSError, ValueError, http.client.HTTPException):
+            pass  # A failed inventory cannot establish absence.
+
+        try:
+            unloaded = provider_json(
+                worker,
+                "/api/generate",
+                cancel,
+                data={
+                    "model": worker.name,
+                    "prompt": "",
+                    "stream": False,
+                    "keep_alive": 0,
+                },
+            )
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise UnloadUnconfirmed from exc
+        if unloaded.get("done") is not True or unloaded.get("done_reason") != "unload":
+            raise UnloadUnconfirmed
+
+        deadline = time.monotonic() + 6
+        while (
+            worker.process.poll() is None
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            try:
+                if not list_models(
+                    worker, "/api/ps", cancel, timeout=min(remaining, 2)
+                ):
+                    return
+            except (OSError, ValueError, http.client.HTTPException):
+                # Ollama 0.31.1 can fail this poll while a runner is unloading.
+                pass
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        raise UnloadUnconfirmed
+
     def stop(self) -> int | None:
         worker = self.worker
         if worker is None:
             return None
-        try:
-            if worker.process.poll() is None:
-                cancel = Cancellation()
-                unloaded = provider_json(
-                    worker,
-                    "/api/generate",
-                    cancel,
-                    data={
-                        "model": worker.name,
-                        "prompt": "",
-                        "stream": False,
-                        "keep_alive": 0,
-                    },
-                )
-                if (
-                    unloaded.get("done") is not True
-                    or unloaded.get("done_reason") != "unload"
-                ):
-                    raise OSError("Ollama did not acknowledge unload.")
-                deadline = time.monotonic() + 6
-                while list_models(worker, "/api/ps", cancel):
-                    if time.monotonic() >= deadline:
-                        raise OSError("Ollama did not confirm unload.")
-                    time.sleep(0.1)
-        finally:
-            self.release()
+        if worker.process.poll() is None:
+            self.confirm_unload(worker)
+        self.release()
         return worker.process.pid
+
+    def shutdown(self) -> None:
+        try:
+            self.stop()
+        except UnloadUnconfirmed:
+            self.release()  # Final server teardown must reap the owned process.
 
     def release(self) -> None:
         if self.worker is not None:

@@ -32,6 +32,7 @@ from ollama_backend import (
     ModelUnavailable,
     OllamaBackend,
     OllamaProfile,
+    UnloadUnconfirmed,
 )
 
 ModelProfile = Profile | OllamaProfile
@@ -158,6 +159,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         except ApiError as exc:
             self.api_error(exc.status, exc.code, str(exc))
+        except UnloadUnconfirmed:
+            self.api_error(
+                503,
+                "backend_stop_unconfirmed",
+                "Ollama unload was not confirmed. Retry stop.",
+            )
         except (OSError, http.client.HTTPException):
             self.api_error(
                 502,
@@ -263,6 +270,12 @@ class Service:
         pid = self.backend.stop()
         self.backend = None
         return pid
+
+    def shutdown(self) -> None:
+        if self.backend is self.ollama:
+            self.ollama.shutdown()
+        else:
+            self.stop()
 
     def start(self, name: object, cancel: Cancellation) -> Worker:
         if not isinstance(name, str) or name not in self.profiles:
@@ -489,7 +502,7 @@ def serve(path: Path) -> None:
                 for thread in threads:
                     thread.join()
                 with service.lock:
-                    service.stop()
+                    service.shutdown()
 
 
 class UnixClient(http.client.HTTPConnection):
