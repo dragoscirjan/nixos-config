@@ -14,6 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from lm_studio_fixture import (
+    FIXTURE_TOKEN,
+    GUI_ID,
+    INSTANCE_ID,
+    MODEL_KEY,
+    lm_studio_fixture,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "server.py"
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -25,6 +33,7 @@ class ServerTests(unittest.TestCase):
         models: dict[str, int] | None = None,
         *,
         ollama: dict[str, object] | None = None,
+        lm_studio: dict[str, object] | None = None,
     ) -> None:
         directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="llm-test-"))
@@ -52,7 +61,8 @@ class ServerTests(unittest.TestCase):
                         }
                         for name, size in models.items()
                     }
-                    | (ollama or {}),
+                    | (ollama or {})
+                    | (lm_studio or {}),
                 }
             ),
             encoding="utf-8",
@@ -143,6 +153,139 @@ class ServerTests(unittest.TestCase):
         result = self.control_result(command, *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def attached_lm_studio(
+        self,
+        *,
+        model: str = MODEL_KEY,
+        defer_unload: bool = False,
+        loaded_by_gui: bool = False,
+        require_token: bool = False,
+        ignore_context: bool = False,
+    ) -> int:
+        port = self.enterContext(
+            lm_studio_fixture(
+                defer_unload=defer_unload,
+                loaded_by_gui=loaded_by_gui,
+                require_token=require_token,
+                ignore_context=ignore_context,
+            )
+        )
+        profile: dict[str, object] = {
+            "backend": "lm-studio",
+            "serverPort": port,
+            "model": model,
+            "contextSize": 3072,
+        }
+        if require_token:
+            directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            token_file = directory / "studio-token"
+            token_file.write_text(FIXTURE_TOKEN + "\n", encoding="ascii")
+            profile["tokenFile"] = str(token_file)
+        self.serve(lm_studio={"studio": profile})
+        return port
+
+    def test_lm_studio_streams_the_loaded_model_on_the_ripple_url(self):
+        port = self.attached_lm_studio()
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(response.status, 200)
+            response.read()
+        with self.chat("studio", stream=True) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+            frame = json.loads(response.readline().removeprefix(b"data: "))
+            self.assertEqual(frame["choices"][0]["delta"]["content"], "lm-studio:3072")
+            self.assertEqual(response.read(), b"\ndata: [DONE]\n\n")
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(response.status, 200)
+            response.read()
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID})
+
+    def test_lm_studio_can_attach_to_a_token_protected_server(self):
+        self.attached_lm_studio(require_token=True)
+        with self.chat("studio", stream=True) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"data: [DONE]", response.read())
+        self.assertEqual(self.control("stop"), {"pid": None})
+
+    def lm_studio_request(self, port, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            if body is None:
+                connection.request("GET", path)
+            else:
+                connection.request(
+                    "POST", path, json.dumps(body), {"Content-Type": "application/json"}
+                )
+            with connection.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                return json.load(response)
+        finally:
+            connection.close()
+
+    def lm_studio_instances(self, port: int) -> set[str]:
+        models = self.lm_studio_request(port, "/api/v1/models")["models"]
+        return {
+            instance["id"] for model in models for instance in model["loaded_instances"]
+        }
+
+    def test_lm_studio_stop_requires_confirmed_unload_and_preserves_gui_model(self):
+        port = self.attached_lm_studio(defer_unload=True)
+        self.assertEqual(self.control("start", "studio"), {"pid": None})
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID, INSTANCE_ID})
+        stopped = self.control_result("stop")
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn("LM Studio unload was not confirmed", stopped.stderr)
+        with self.chat("studio", stream=True) as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(
+                json.load(response)["error"]["code"], "backend_stop_unconfirmed"
+            )
+        self.assertEqual(self.control("stop"), {"pid": None})
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID})
+
+    def test_lm_studio_stop_does_not_unload_an_external_replacement(self):
+        port = self.attached_lm_studio()
+        self.control("start", "studio")
+        unload = {"instance_id": INSTANCE_ID}
+        self.lm_studio_request(port, "/api/v1/models/unload", unload)
+        self.lm_studio_request(
+            port, "/api/v1/models/load", {"model": MODEL_KEY, "context_length": 4096}
+        )
+        stopped = self.control_result("stop")
+        try:
+            self.assertNotEqual(stopped.returncode, 0)
+            self.assertIn("instance changed", stopped.stderr)
+            self.assertEqual(self.lm_studio_instances(port), {GUI_ID, INSTANCE_ID})
+        finally:
+            if INSTANCE_ID in self.lm_studio_instances(port):
+                self.lm_studio_request(port, "/api/v1/models/unload", unload)
+        self.control("stop")
+
+    def test_lm_studio_does_not_adopt_an_existing_gui_load_of_the_target(self):
+        port = self.attached_lm_studio(loaded_by_gui=True)
+        result = self.control_result("start", "studio")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already loaded outside this server", result.stderr)
+        self.control("stop")
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID, INSTANCE_ID})
+
+    def test_lm_studio_rejects_and_releases_a_load_with_the_wrong_context(self):
+        port = self.attached_lm_studio(ignore_context=True)
+        with self.chat("studio", stream=True) as response:
+            self.assertEqual(response.status, 503)
+            self.assertIn(
+                "requested instance and context",
+                json.load(response)["error"]["message"],
+            )
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID})
+
+    def test_missing_lm_studio_model_does_not_change_loaded_models(self):
+        port = self.attached_lm_studio(model="fixture/not-installed")
+        with self.chat("studio", stream=True) as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual(json.load(response)["error"]["code"], "model_unavailable")
+        self.assertEqual(self.lm_studio_instances(port), {GUI_ID})
 
     def test_missing_ollama_model_does_not_start_or_mutate_store(self):
         store = Path(

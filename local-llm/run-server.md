@@ -1,10 +1,10 @@
 # Run the Local LLM server
 
-Use one loopback URL to list and select configured models from a standard OpenAI client. The server manages llama.cpp for [#21](https://github.com/dragoscirjan/nixos-config/issues/21) and Ollama for [#23](https://github.com/dragoscirjan/nixos-config/issues/23). It does not install either backend, download weights, or need Nix packaging or the old guard.
+Use one loopback URL to list and select configured models from a standard OpenAI client. The server supports llama.cpp ([#21](https://github.com/dragoscirjan/nixos-config/issues/21)), Ollama ([#23](https://github.com/dragoscirjan/nixos-config/issues/23)), and an attached LM Studio server ([#22](https://github.com/dragoscirjan/nixos-config/issues/22)). It does not install backends, download weights, or need Nix packaging or the old guard.
 
 ## Start the server and send a request
 
-1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure Ollama, use [the Ollama steps](#add-an-installed-ollama-model) instead.
+1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure a different backend, follow the [Ollama steps](#add-an-installed-ollama-model) or [LM Studio steps](#attach-to-lm-studio-or-llmster).
 2. From the repository root, set `CONFIG` to your config file and start the server:
 
    ```sh
@@ -58,9 +58,20 @@ Use an existing `ollama` executable (tested with `0.31.1`) and an installed loca
 
 The server stages one manifest in a temporary directory, links to the installed blob files, and disables cloud features and pruning. If the installed model sets a different `num_ctx`, the server adjusts only the staged parameters so that chat uses `contextSize`. The installed store is not edited. A missing model, missing blob, or remote manifest returns `404 model_unavailable`. Check `modelStore` and the installed tag before retrying. The public API and operator commands do not pull, delete, or substitute models. Selecting a different backend first requires a successful stop of the current one.
 
+## Attach to LM Studio or llmster
+
+Use an existing LM Studio Desktop or headless `llmster` installation with the [native REST v1 API](https://lmstudio.ai/docs/developer/rest) (introduced in LM Studio 0.4.0) and an installed chat model. This adapter does not start or stop LM Studio itself.
+
+1. Start the LM Studio API server on IPv4 loopback in the app's Developer tab, or run `lms server start --bind 127.0.0.1 --port 1234` against your already running installation. Use a different port from the Local LLM server. Disable [Just-In-Time model loading and Auto-Evict](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict) so the app does not load or swap models around the adapter. Do not load, unload, or replace the target model from the app or another client while this adapter manages it.
+2. Copy [the LM Studio example](lm-studio.example.json) outside the repository. Set `studio.serverPort` to the LM Studio API port and `studio.model` to the exact `key` of an installed `llm` entry from [LM Studio's `GET /api/v1/models`](https://lmstudio.ai/docs/developer/rest/list). Set `studio.contextSize` to a context length the model supports. If your LM Studio API requires authentication, add `"tokenFile": "/absolute/path/to/lm-studio-token"` to `studio` and put only the API token in that private file. The Local LLM server reads it at startup and sends it only to the configured LM Studio API. Do not put the token in the config, repository, or public client's API key. Fill in the Ripple paths, or remove `ripple` to use only LM Studio.
+3. Run the same `serve` command with the new config. Use the emitted public `url` for both Ripple and LM Studio. In the streaming example above, select `model="studio"`. The server loads the configured model and checks the reported instance and context before forwarding the request. A missing model returns `404 model_unavailable`. If the target is already loaded in LM Studio outside this server, the request fails instead of taking ownership. To use the adapter, unload that existing target yourself first.
+4. Optionally pre-load with `python3.13 local-llm/server.py start "$CONTROL_SOCKET" studio`. To release the load, run `python3.13 local-llm/server.py stop "$CONTROL_SOCKET"`. Both commands print `{"pid": null}` on success because the app is not a child process. The adapter unloads only the instance it loaded; it does not stop Desktop or `llmster`, unload other models, or change LM Studio settings. Switching to another profile or gracefully stopping the Local LLM server also releases that load.
+
+If `stop` reports an unconfirmed unload, keep LM Studio running and retry `stop`; the server does not reuse the model while unload is unconfirmed. If the load response is lost or the reported instance changes, inspect LM Studio and release the target yourself if appropriate. The API does not expose a way to distinguish a replacement with the same model key, instance ID, and context. Stop the Local LLM server before restarting LM Studio, and do not rely on it to recover ownership after a crash.
+
 ## Verification
 
-Run the deterministic tests without llama.cpp or weights:
+Run the deterministic tests without installed backends or model weights:
 
 ```sh
 python3.13 -B -m unittest discover -s local-llm/tests -p test_server.py
@@ -71,3 +82,5 @@ python3.13 -B -m unittest discover -s local-llm/tests -p test_server.py
 The SDK listed `ripple`, completed a non-streaming request that cold-started Ripple, and completed a separate streaming request (39 chunks, including a finish reason). The operator stopped the backend, and a PID probe confirmed it had exited. The operator then started a different PID. The same SDK client completed another non-streaming request without changing its base URL. Teardown verified that the application and restarted backend exited. The fixture suite, not this live run, verified upstream closure on disconnect and SSE `[DONE]` forwarding.
 
 **Ollama on Darwin ARM64:** The same Python version and external OpenAI SDK listed both configured names, then streamed a Gemma reply through the public URL (three chunks, including a finish reason). The dedicated daemon reported Ollama `0.31.1`, a 2,048-token context, and the installed `gemma3:1b` manifest SHA-256 `97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c`. The operator stop confirmed unload and the daemon PID was gone. The original store's paths and file metadata were unchanged, and the five referenced blob hashes matched before and after the test. This run loaded Gemma only; fixtures verified switching requests between the backends.
+
+**LM Studio fixture:** The public endpoint forwarded SSE frames and `[DONE]` from a local fake LM Studio server on the same address as the Ripple fixture. The tests cover authenticated access, missing models, an incompatible context, and targeted unload that preserves unrelated loads and detected replacements. No real LM Studio installation, model, or SDK client was tested for this integration.
