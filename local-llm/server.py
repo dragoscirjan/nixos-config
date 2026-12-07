@@ -23,6 +23,7 @@ from backend_process import (
     Cancellation,
     Cancelled,
     StartupError,
+    UnixClient,
     Worker,
 )
 from llama_backend import LlamaBackend, Profile
@@ -34,6 +35,7 @@ from lm_studio_backend import (
     LMStudioSession,
     LMStudioUnloadUnconfirmed,
 )
+from mlx_backend import MLXBackend, MLXProfile
 from ollama_backend import (
     ALIASES,
     MODEL_IDS,
@@ -43,7 +45,7 @@ from ollama_backend import (
     UnloadUnconfirmed,
 )
 
-ModelProfile = Profile | OllamaProfile | LMStudioProfile
+ModelProfile = Profile | OllamaProfile | LMStudioProfile | MLXProfile
 
 
 def absolute_path(value: object) -> bool:
@@ -80,9 +82,26 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
         raise ValueError("Configure a valid port and at least one named model.")
     profiles: dict[str, ModelProfile] = {}
     for name, profile in models.items():
+        if not isinstance(profile, dict):
+            raise ValueError("Each named model needs a configuration object.")
+        if profile.get("backend") == "mlx-lm":
+            if (
+                set(profile) != {"backend", "executable", "artifact"}
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
+                or name in {".", ".."}
+                or not absolute_path(profile.get("executable"))
+                or not absolute_path(profile.get("artifact"))
+            ):
+                raise ValueError(
+                    "Configure an MLX-LM Python executable and local model directory; "
+                    "MLX-LM uses the model's context settings."
+                )
+            profiles[name] = MLXProfile(
+                profile["executable"], Path(profile["artifact"])
+            )
+            continue
         if (
-            not isinstance(profile, dict)
-            or type(size := profile.get("contextSize")) is not int
+            type(size := profile.get("contextSize")) is not int
             or not 1 <= size <= 2147483647
         ):
             raise ValueError("Each model needs a positive contextSize.")
@@ -134,7 +153,7 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
             )
         else:
             raise ValueError(
-                "Configure a llama.cpp artifact, an Ollama local model, or an LM Studio model."
+                "Configure a llama.cpp, Ollama, LM Studio, or MLX-LM model."
             )
     return port, profiles
 
@@ -275,7 +294,10 @@ class Service:
         self.llama = LlamaBackend(runtime)
         self.ollama = OllamaBackend(runtime)
         self.lm_studio = LMStudioBackend()
-        self.backend: LlamaBackend | OllamaBackend | LMStudioBackend | None = None
+        self.mlx = MLXBackend(runtime)
+        self.backend: (
+            LlamaBackend | OllamaBackend | LMStudioBackend | MLXBackend | None
+        ) = None
         self.lock = Lock()
         self.stopped = stopped
 
@@ -338,6 +360,8 @@ class Service:
             backend = self.lm_studio
         elif isinstance(profile, OllamaProfile):
             backend = self.ollama
+        elif isinstance(profile, MLXProfile):
+            backend = self.mlx
         else:
             backend = self.llama
         if self.backend is not backend:
@@ -348,6 +372,8 @@ class Service:
                 return self.lm_studio.start(name, profile, cancel)
             if isinstance(profile, OllamaProfile):
                 return self.ollama.start(name, profile, cancel)
+            if isinstance(profile, MLXProfile):
+                return self.mlx.start(name, profile, cancel)
             return self.llama.start(name, profile, cancel)
         except LMStudioModelUnavailable as exc:
             raise ApiError(404, "model_unavailable", str(exc)) from exc
@@ -568,24 +594,8 @@ def serve(path: Path) -> None:
                     service.shutdown()
 
 
-class UnixClient(http.client.HTTPConnection):
-    def __init__(self, path: str) -> None:
-        super().__init__("localhost", timeout=190)
-        self.path = path
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX)
-        try:
-            sock.settimeout(190)
-            sock.connect(self.path)
-        except OSError:
-            sock.close()
-            raise
-        self.sock = sock
-
-
 def control(command: str, path: str, model: str | None) -> None:
-    connection = UnixClient(path)
+    connection = UnixClient(path, timeout=190)
     try:
         connection.request(
             "POST",
