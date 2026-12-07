@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Timer
 
 from backend_process import MAX_JSON, Cancellation, Cancelled, StartupError, Worker
 
@@ -56,7 +57,7 @@ class MLXBackend:
             (work / name).symlink_to(artifact, target_is_directory=True)
             cancel.check()
             env = os.environ | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
-            env.pop("MLX_USE_MODELSCOPE", None)
+            env.pop("MLXLM_USE_MODELSCOPE", None)
             child = subprocess.Popen(
                 [profile.executable, "-B", str(ENTRY), str(self.socket), name],
                 cwd=work,
@@ -86,6 +87,24 @@ class MLXBackend:
     @staticmethod
     def wait_ready(worker: Worker, cancel: Cancellation) -> None:
         deadline = time.monotonic() + 180
+        # A socket timeout applies to individual reads. Interrupt the socket at
+        # the wall-clock deadline, even if the worker has sent part of a reply.
+        timer = Timer(deadline - time.monotonic(), cancel.cancel)
+        timer.start()
+        try:
+            MLXBackend.probe_ready(worker, cancel, deadline)
+        except Cancelled as exc:
+            if time.monotonic() < deadline:
+                raise
+            raise StartupError from exc
+        finally:
+            timer.cancel()
+            timer.join()
+        if time.monotonic() >= deadline:
+            raise StartupError
+
+    @staticmethod
+    def probe_ready(worker: Worker, cancel: Cancellation, deadline: float) -> None:
         # The MLX-LM inventory lists configured paths before they can be loaded.
         # A one-token completion drives its normal lazy load before we report ready.
         probe = json.dumps(

@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -36,17 +38,24 @@ class APIHandler(BaseHTTPRequestHandler):
             frame = {"model": self.model, "choices": [{"delta": {"content": content}}]}
             self.wfile.write(f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode())
         else:
+            payload = json.dumps(
+                {
+                    "model": self.model,
+                    "choices": [{"message": {"content": content}}],
+                }
+            ).encode()
+            delay = json.loads(artifact.with_name("config.json").read_bytes()).get(
+                "response_delay", 0
+            )
+            if delay:
+                time.sleep(delay)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(
-                json.dumps(
-                    {
-                        "model": self.model,
-                        "choices": [{"message": {"content": content}}],
-                    }
-                ).encode()
-            )
+            if delay:
+                time.sleep(delay)
+            self.wfile.write(payload)
 
 
 def _run_http_server(_host, _port, _responses):
@@ -54,6 +63,8 @@ def _run_http_server(_host, _port, _responses):
 
 
 def main():
+    if os.environ.get("MLXLM_USE_MODELSCOPE", "").lower() == "true":
+        raise ImportError("ModelScope is not installed in the fixture runtime")
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--port", type=int, default=8080)
