@@ -34,6 +34,7 @@ class ServerTests(unittest.TestCase):
         *,
         ollama: dict[str, object] | None = None,
         lm_studio: dict[str, object] | None = None,
+        mlx: dict[str, object] | None = None,
     ) -> None:
         directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="llm-test-"))
@@ -62,7 +63,8 @@ class ServerTests(unittest.TestCase):
                         for name, size in models.items()
                     }
                     | (ollama or {})
-                    | (lm_studio or {}),
+                    | (lm_studio or {})
+                    | (mlx or {}),
                 }
             ),
             encoding="utf-8",
@@ -70,6 +72,13 @@ class ServerTests(unittest.TestCase):
         app = self.enterContext(
             subprocess.Popen(
                 [sys.executable, "-B", str(ENTRY), "serve", str(config)],
+                env=os.environ
+                | {
+                    "PYTHONPATH": str(FIXTURES / "mlx"),
+                    "MLXLM_USE_MODELSCOPE": "true",
+                }
+                if mlx
+                else None,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -103,9 +112,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(app.returncode, 0, stderr)
 
     @contextmanager
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, timeout=5):
         connection = http.client.HTTPConnection(
-            self.url.hostname, self.url.port, timeout=5
+            self.url.hostname, self.url.port, timeout=timeout
         )
         try:
             if body is None:
@@ -506,6 +515,92 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status, 404)
             self.assertEqual(json.load(response)["error"]["code"], "model_unavailable")
         self.assertFalse(events.exists())
+
+    def mlx_fixture(self, artifact_name: str = "Qwen-fixture") -> dict[str, object]:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        artifact = directory / artifact_name
+        artifact.mkdir()
+        (artifact / "config.json").write_text("{}", encoding="utf-8")
+        (artifact / "fixture.txt").write_text(artifact_name, encoding="utf-8")
+        return {
+            "backend": "mlx-lm",
+            "executable": sys.executable,
+            "artifact": str(artifact),
+        }
+
+    def test_mlx_streams_the_exact_local_model_at_the_shared_url(self):
+        self.serve(mlx={"qwen-mlx": self.mlx_fixture()})
+        with self.request("GET", "/v1/models") as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn(
+                "qwen-mlx", [model["id"] for model in json.load(response)["data"]]
+            )
+        with self.chat("qwen-mlx", stream=True) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+            frame = response.readline()
+            self.assertTrue(frame.startswith(b"data: "))
+            chunk = json.loads(frame[6:])
+            self.assertEqual(chunk["model"], "qwen-mlx")
+            self.assertEqual(chunk["choices"][0]["delta"]["content"], "Qwen-fixture")
+            self.assertEqual(response.read(), b"\ndata: [DONE]\n\n")
+        pid = self.control("start", "qwen-mlx")["pid"]
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.load(response)["model"], "ripple-fast")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_mlx_reports_a_load_failure_without_falling_back(self):
+        broken = self.mlx_fixture()
+        (Path(str(broken["artifact"])) / "fixture.txt").unlink()
+        self.serve(mlx={"broken-mlx": broken, "qwen-mlx": self.mlx_fixture()})
+        with self.chat("broken-mlx") as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(
+                json.load(response)["error"]["code"], "backend_start_failed"
+            )
+        self.assertIsNone(self.control("stop")["pid"])
+        with self.chat("qwen-mlx") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.load(response)["model"], "qwen-mlx")
+
+    @unittest.skipUnless(
+        os.environ.get("TEST_MLX_READINESS_DEADLINE") == "1",
+        "opt into the three-minute wall-clock readiness test",
+    )
+    def test_mlx_startup_has_one_deadline_for_headers_and_body(self):
+        slow = self.mlx_fixture()
+        config = Path(str(slow["artifact"])) / "config.json"
+        # Each gap is shorter than the startup deadline; together they exceed it.
+        config.write_text(json.dumps({"response_delay": 100}), encoding="utf-8")
+        self.serve(mlx={"slow-mlx": slow})
+        body = {"model": "slow-mlx", "messages": [{"role": "user", "content": "Hi"}]}
+        with self.request(
+            "POST", "/v1/chat/completions", body, timeout=190
+        ) as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(
+                json.load(response)["error"]["code"], "backend_start_failed"
+            )
+        self.assertIsNone(self.control("stop")["pid"])
+        with self.chat("ripple-fast") as response:
+            self.assertEqual(response.status, 200)
+
+    def test_operator_stops_and_restarts_mlx_worker(self):
+        self.serve(mlx={"qwen-mlx": self.mlx_fixture()})
+        pid = self.control("start", "qwen-mlx")["pid"]
+        os.kill(pid, 0)
+        self.assertEqual(self.control("stop")["pid"], pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        replacement = self.control("start", "qwen-mlx")["pid"]
+        self.assertNotEqual(replacement, pid)
+        with self.chat("qwen-mlx") as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(self.control("stop")["pid"], replacement)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(replacement, 0)
 
     def test_lists_configured_models_without_starting_backend(self):
         self.serve()

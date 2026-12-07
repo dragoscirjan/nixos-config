@@ -1,10 +1,10 @@
 # Run the Local LLM server
 
-Use one loopback URL to list and select configured models from a standard OpenAI client. The server supports llama.cpp ([#21](https://github.com/dragoscirjan/nixos-config/issues/21)), Ollama ([#23](https://github.com/dragoscirjan/nixos-config/issues/23)), and an attached LM Studio server ([#22](https://github.com/dragoscirjan/nixos-config/issues/22)). It does not install backends, download weights, or need Nix packaging or the old guard.
+Use one loopback URL to list and select configured models from a standard OpenAI client. The server supports llama.cpp ([#21](https://github.com/dragoscirjan/nixos-config/issues/21)), Ollama ([#23](https://github.com/dragoscirjan/nixos-config/issues/23)), an attached LM Studio server ([#22](https://github.com/dragoscirjan/nixos-config/issues/22)), and an experimental MLX-LM worker ([#42](https://github.com/dragoscirjan/nixos-config/issues/42)). It does not install backends, download weights, or need Nix packaging or the old guard.
 
 ## Start the server and send a request
 
-1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure a different backend, follow the [Ollama steps](#add-an-installed-ollama-model) or [LM Studio steps](#attach-to-lm-studio-or-llmster).
+1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure a different backend, follow the [Ollama steps](#add-an-installed-ollama-model), [LM Studio steps](#attach-to-lm-studio-or-llmster), or [MLX-LM steps](#add-a-local-mlx-lm-model).
 2. From the repository root, set `CONFIG` to your config file and start the server:
 
    ```sh
@@ -69,6 +69,14 @@ Use an existing LM Studio Desktop or headless `llmster` installation with the [n
 
 If `stop` reports an unconfirmed unload, keep LM Studio running and retry `stop`; the server does not reuse the model while unload is unconfirmed. If the load response is lost or the reported instance changes, inspect LM Studio and release the target yourself if appropriate. The API does not expose a way to distinguish a replacement with the same model key, instance ID, and context. Stop the Local LLM server before restarting LM Studio, and do not rely on it to recover ownership after a crash.
 
+## Add a local MLX-LM model
+
+**Experimental on Apple silicon.** The fixture tests do not load model weights. A live test with the installed Qwen3-Coder-30B-A3B-Instruct MLX 8-bit checkpoint and bundled MLX-LM `0.31.4.dev132` ended without a result around the time the test Mac rebooted. The cause was not established. Do not retry that combination until the reboot has been investigated.
+
+1. Copy [the MLX example](mlx.example.json) outside the repository. Set `qwen-mlx.executable` to an absolute path to Python with MLX-LM installed, and `qwen-mlx.artifact` to the absolute path of a trusted local MLX checkpoint directory. The worker uses the MLX-LM 0.31 server's CLI and request handler, with a private Unix listener instead of a second TCP port. It sets Hugging Face offline mode, does not enable remote code, and does not start or configure LM Studio. The model uses its own context settings; omit `contextSize`.
+2. Run the same `serve` command with the new config. Use the emitted `url` and select `qwen-mlx` in the OpenAI streaming example above. The first request will start the worker and wait for a one-token readiness completion from the exact selected model. A failed launch or load returns `503 backend_start_failed`, without selecting a different model.
+3. To load the model before sending a request, set `CONTROL_SOCKET` to the emitted `controlSocket` value and run `python3.13 local-llm/server.py start "$CONTROL_SOCKET" qwen-mlx`. It prints the worker PID when the model is ready. Run `python3.13 local-llm/server.py stop "$CONTROL_SOCKET"` to stop and reap that worker. The public URL stays available. A graceful server shutdown also stops the worker.
+
 ## Verification
 
 Run the deterministic tests without installed backends or model weights:
@@ -84,3 +92,5 @@ The SDK listed `ripple`, completed a non-streaming request that cold-started Rip
 **Ollama on Darwin ARM64:** The same Python version and external OpenAI SDK listed both configured names, then streamed a Gemma reply through the public URL (three chunks, including a finish reason). The dedicated daemon reported Ollama `0.31.1`, a 2,048-token context, and the installed `gemma3:1b` manifest SHA-256 `97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c`. The operator stop confirmed unload and the daemon PID was gone. The original store's paths and file metadata were unchanged, and the five referenced blob hashes matched before and after the test. This run loaded Gemma only; fixtures verified switching requests between the backends.
 
 **LM Studio fixture:** The public endpoint forwarded SSE frames and `[DONE]` from a local fake LM Studio server on the same address as the Ripple fixture. The tests cover authenticated access, missing models, an incompatible context, and targeted unload that preserves unrelated loads and detected replacements. No real LM Studio installation, model, or SDK client was tested for this integration.
+
+**MLX-LM fixture:** A weightless runtime checks that the public URL serves the configured alias, forwards the stream through `[DONE]`, and stays available when switching to Ripple. The operator tests check start, stop, process exit, and restart. A failed model load does not fall back. Live MLX inference and release are not yet verified.

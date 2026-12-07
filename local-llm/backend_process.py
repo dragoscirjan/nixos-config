@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event, Lock
 
 LOOPBACK = "127.0.0.1"
@@ -55,11 +56,27 @@ def available_port() -> int:
         return reservation.getsockname()[1]
 
 
+class UnixClient(http.client.HTTPConnection):
+    def __init__(self, path: str | Path, *, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(str(self.path))
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
 @dataclass(frozen=True)
 class Worker:
     name: str
     process: subprocess.Popen[bytes]
-    port: int
+    endpoint: int | Path
     key: str | None = None
 
     def stop(self) -> int:
@@ -81,13 +98,13 @@ class Worker:
         body: bytes | None = None,
     ) -> AbstractContextManager[http.client.HTTPResponse]:
         return backend_request(
-            self.port, path, cancel, timeout=timeout, body=body, key=self.key
+            self.endpoint, path, cancel, timeout=timeout, body=body, key=self.key
         )
 
 
 @contextmanager
 def backend_request(
-    port: int,
+    endpoint: int | Path,
     path: str,
     cancel: Cancellation,
     *,
@@ -97,7 +114,12 @@ def backend_request(
 ) -> Iterator[http.client.HTTPResponse]:
     cancel.check()
     # One connection and one request. No redirects or POST replay.
-    connection = http.client.HTTPConnection(LOOPBACK, port, timeout=min(timeout, 2))
+    connect_timeout = min(timeout, 2)
+    connection = (
+        UnixClient(endpoint, timeout=connect_timeout)
+        if isinstance(endpoint, Path)
+        else http.client.HTTPConnection(LOOPBACK, endpoint, timeout=connect_timeout)
+    )
     headers = {"Connection": "close"}
     if key is not None:
         headers["Authorization"] = f"Bearer {key}"

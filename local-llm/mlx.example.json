@@ -1,0 +1,10 @@
+{
+  "port": 8080,
+  "models": {
+    "qwen-mlx": {
+      "backend": "mlx-lm",
+      "executable": "/absolute/path/to/mlx-env/bin/python",
+      "artifact": "/absolute/path/to/local-mlx-model"
+    }
+  }
+}
