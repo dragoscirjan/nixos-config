@@ -9,7 +9,7 @@ let
     vscode
 
     # Extended editors / AI-assisted
-    antigravity # antigravity (formerly Cursor-community package)
+    antigravity # Current upstream package from the antigravity-nix flake input
     code-cursor
     kiro
 
