@@ -1,4 +1,5 @@
 { pkgs, lib, synergyVersion, ... }:
+
 {
   imports = [
     ./remote-control-basic.nix

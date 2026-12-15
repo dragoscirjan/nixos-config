@@ -21,6 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/dragoscirjan/nixos-config/main/setu
 ```
 
 That's it! The script will:
+
 1. Install git temporarily (via nix-shell) if not present
 2. Let you select a hostname (vm-nixos, tw-nixos, or custom)
 3. Clone this repo to `~/.config/nixos`
@@ -54,6 +55,7 @@ The `setup.sh` script is self-bootstrapping - it works on a completely fresh Nix
 ### Hostname selection
 
 During setup you'll be asked to select a hostname:
+
 - `1) vm-nixos` - Virtual machine (basic profile)
 - `2) tw-nixos` - Workstation (extended profile)
 - `3) Keep current` - Use current system hostname
@@ -62,6 +64,7 @@ During setup you'll be asked to select a hostname:
 ### Profile selection
 
 If creating a new host configuration, you'll be asked:
+
 - `1) basic` - Base development environment (default)
 - `2) extended` - Extended environment with extra IDEs
 
@@ -99,6 +102,18 @@ Set `synergyVersion` in `flake.nix`. The shared installer downloads that exact r
 - **Apple Silicon macOS:** Quit Synergy before rebuilding. On `mac-m1` and `mac-m5`, Home Manager replaces `/Applications/Synergy.app` on each activation. A download or copy failure leaves the existing app in place.
 - **x86_64 NixOS:** On `tw-nixos` and `vm-nixos`, `synergy-install.service` reinstalls the system Flatpak on boot and when switching configurations. To diagnose a failure, run `journalctl -u synergy-install.service -b --no-pager`.
 - **Other x86_64 Linux:** From the repo root, run `nix run .#install-synergy`. Ubuntu 22.04/24.04/26.04 and Debian 12/13 use the vendor DEB. Fedora 42–44 uses the vendor RPM and requires its runtime dependencies to be installed. Arch uses the vendor Flatpak and requires Flatpak to be installed. On other distributions with Flatpak, run `nix run .#install-synergy -- --flatpak`.
+
+## Synergy on NixOS
+
+`tw-nixos` and `vm-nixos` install the Synergy version selected by `synergyVersion` in `flake.nix`. The `synergy-install.service` fetches a fresh guest download token from the vendor page, then installs or updates the system Flatpak. No download token belongs in the configuration.
+
+After applying your host rebuild, close and reopen Synergy. If the version has not changed, inspect the installer log:
+
+```bash
+journalctl -u synergy-install.service -b --no-pager
+```
+
+Download and installation errors fail this service instead of reporting success. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
 
 ## Structure
 
@@ -351,6 +366,7 @@ modules.system.network = {
 ```
 
 **Default settings (basic profile):**
+
 - NetworkManager enabled for easy network management
 - DHCP enabled for automatic IP configuration
 - WiFi support enabled
@@ -371,6 +387,7 @@ modules.system.localization = {
 ```
 
 **Default settings:**
+
 - **Timezone:** Europe/Bucharest
 - **Locale:** en_US.UTF-8
 - **Keyboard Layout:** US (QWERTY)
@@ -393,6 +410,7 @@ modules.system.users = {
 ```
 
 **Default user (dragosc):**
+
 - **Username:** dragosc
 - **Full name:** Dragos Cirjan
 - **Groups:** wheel, networkmanager, video, audio
@@ -414,6 +432,7 @@ modules.system.ssh = {
 ```
 
 **Security settings:**
+
 - SSH server enabled by default for convenience
 - Root login prohibited with password
 - X11 forwarding enabled
@@ -429,6 +448,7 @@ To disable SSH for security, set `enable = false` in your host configuration.
 Boot configuration varies by host type:
 
 **UEFI Systems (recommended):**
+
 ```nix
 boot.loader.systemd-boot.enable = true;
 boot.loader.efi.canTouchEfiVariables = true;
@@ -438,7 +458,7 @@ boot.loader.efi.canTouchEfiVariables = true;
 Partition on another drive. Its current disk layout is:
 
 | OS | Device | Partitions | Stable identifiers |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | NixOS | `/dev/nvme0n1` | EFI: `p1`; root: `p2` | EFI UUID: `39AD-76D3`; root UUID: `0e74897c-1a94-456e-a690-f9faa46a53d2` |
 | Windows | `/dev/nvme1n1` | EFI: `p1`; Windows: `p3`; recovery: `p4` | EFI UUID: `08B4-6E26` |
 
@@ -465,6 +485,7 @@ fills the screen behind it. Only the generated 3440x1440 backgrounds and theme
 are installed for GRUB, not the complete source-image directory.
 
 **Legacy BIOS Systems:**
+
 ```nix
 boot.loader.grub.enable = true;
 boot.loader.grub.device = "/dev/sda";  # Adjust for your disk
@@ -479,6 +500,7 @@ sudo nixos-generate-config --dir hosts/my-hostname
 ```
 
 This creates `hardware-configuration.nix` with:
+
 - Filesystem configuration
 - Kernel modules
 - Boot loader requirements
@@ -500,10 +522,12 @@ modules.system.desktop = {
 ```
 
 **Supported desktops:**
+
 - **KDE Plasma 6:** Full-featured desktop environment
 - **GNOME:** Modern desktop environment
 
 **Default desktop (basic profile):** KDE Plasma
+
 - Display Manager: SDDM
 - Audio: PipeWire with ALSA and Pulse support
 - Networking: NetworkManager integration
@@ -532,29 +556,33 @@ modules.system.desktop = {
 }
 ```
 
-4. Add to `flake.nix` under `nixosConfigurations`
-5. Rebuild: `sudo nixos-rebuild switch --flake .#my-hostname`
+1. Add to `flake.nix` under `nixosConfigurations`
+2. Rebuild: `sudo nixos-rebuild switch --flake .#my-hostname`
 
 ## Quick Reference
 
 ### Common System Tasks
 
 **Change timezone:**
+
 ```nix
 modules.system.localization.timezone = "America/New_York";
 ```
 
 **Enable SSH server:**
+
 ```nix
 modules.system.ssh.enable = true;
 ```
 
 **Open firewall port:**
+
 ```nix
 modules.system.network.allowedTCPPorts = [ 8080 ];
 ```
 
 **Change keyboard layout:**
+
 ```nix
 modules.system.localization.keyboardLayout = "de";
 ```
@@ -563,6 +591,7 @@ modules.system.localization.keyboardLayout = "de";
 Edit `modules/system/users.nix` and modify the `extraGroups` list.
 
 **Switch to GNOME desktop:**
+
 ```nix
 modules.system.desktop.kde = false;
 modules.system.desktop.gnome = true;
@@ -592,21 +621,26 @@ sudo nix-env --list-generations --profile /nix/var/nix/profiles/system
 After installing with `setup.sh`:
 
 1. **Change user password:**
+
    ```bash
    passwd
    ```
 
 2. **Optional: Disable SSH for security:**
    Edit your host's `configuration.nix` and set:
+
    ```nix
    modules.system.ssh.enable = false;
    ```
+
    Then rebuild:
+
    ```bash
    sudo nixos-rebuild switch --flake ~/.config/nixos#$(hostname)
    ```
 
 3. **Optional: Set up SSH keys (recommended):**
+
    ```bash
    ssh-keygen -t ed25519 -C "your-email@example.com"
    ```
