@@ -4,6 +4,11 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
+    antigravity-nix = {
+      url = "github:jacopone/antigravity-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -34,8 +39,14 @@
       darwinSystem = "aarch64-darwin"; # Assuming Apple Silicon; change to x86_64-darwin if Intel
       synergyVersion = "3.6.3";
 
+      antigravityOverlay = final: prev: {
+        antigravity = inputs.antigravity-nix.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+      antigravityModule = { nixpkgs.overlays = [ antigravityOverlay ]; };
+
       pkgsFor = system: import nixpkgs {
         inherit system;
+        overlays = [ antigravityOverlay ];
         config = {
           allowUnfree = true;
           permittedInsecurePackages = [
@@ -70,7 +81,7 @@
         tw-nixos = nixpkgs.lib.nixosSystem {
           system = linuxSystem;
           specialArgs = { isHomeManager = false; inherit elegantGrubThemeSource synergyVersion; };
-          modules = [ ./hosts/nixos/tw-nixos/configuration.nix ];
+          modules = [ antigravityModule ./hosts/nixos/tw-nixos/configuration.nix ];
         };
         lp-nixos-mariac = nixpkgs.lib.nixosSystem {
           system = linuxSystem;
@@ -126,6 +137,7 @@
           modules = [
             nix-homebrew.darwinModules.nix-homebrew
             mac-app-util.darwinModules.default
+            antigravityModule
             ./hosts/darwin/mac-m1/configuration.nix
           ];
         };
@@ -135,6 +147,7 @@
           modules = [
             nix-homebrew.darwinModules.nix-homebrew
             mac-app-util.darwinModules.default
+            antigravityModule
             ./hosts/darwin/mac-m5/configuration.nix
           ];
         };
@@ -147,8 +160,22 @@
         qualificationEnvironments;
 
       checks = nixpkgs.lib.mapAttrs
-        (_: qualification: {
+        (system: qualification: {
           local-llm-qualification = qualification.check;
+          antigravity-current = import ./tests/antigravity.nix {
+            pkgs = pkgsFor system;
+            expected = inputs.antigravity-nix.packages.${system}.default;
+            packageLists =
+              if system == linuxSystem then [
+                self.nixosConfigurations.tw-nixos.config.environment.systemPackages
+                self.homeConfigurations."dragosc@tw-fedora".config.home.packages
+                self.homeConfigurations."dragosc@tw-ubuntu".config.home.packages
+                self.homeConfigurations."dragosc@tw-omarchy".config.home.packages
+              ] else [
+                self.darwinConfigurations.mac-m1.config.home-manager.users.dragosc.home.packages
+                self.darwinConfigurations.mac-m5.config.home-manager.users.dragosc.home.packages
+              ];
+          };
         })
         qualificationEnvironments;
 
