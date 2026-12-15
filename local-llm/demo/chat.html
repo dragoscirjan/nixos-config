@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local LLM chat</title>
+  <style>
+    :root { color-scheme: light dark; font: 1.05rem system-ui, sans-serif; }
+    body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+    #messages { min-height: 7rem; max-height: 50vh; overflow-y: auto; }
+    #messages p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    textarea { box-sizing: border-box; width: 100%; font: inherit; padding: .6rem; }
+    button { font: inherit; margin-top: .5rem; padding: .45rem .8rem; }
+  </style>
+  <script src="/browser.js" defer></script>
+</head>
+<body>
+  <h1>Local LLM chat</h1>
+  <p>Local diagnostic chat. History clears when you reload.</p>
+  <div id="messages" role="log" aria-label="Conversation"></div>
+  <form>
+    <label for="prompt">Message</label>
+    <textarea id="prompt" rows="3" maxlength="2000" required autofocus></textarea>
+    <button type="submit">Send</button>
+  </form>
+  <p id="status" role="status"></p>
+</body>
+</html>

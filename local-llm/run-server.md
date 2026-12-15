@@ -44,7 +44,7 @@ python3.13 local-llm/server.py start "$CONTROL_SOCKET" ripple
 
 Add a second entry under `models` to give the same weights another name with a different context size. Selecting it stops the previous configuration and starts the requested one. The server handles one model operation at a time; a conflicting start, stop, or chat returns `503 server_busy`. Wait for the active request or close its client connection before retrying. An unknown model returns `404 model_not_found`, and a failed launch or readiness timeout returns `503 backend_start_failed`. Neither falls back to another model. A disconnect closes the upstream HTTP request without replay; this does not prove that the engine stopped computing.
 
-The inference API listens only on IPv4 loopback and is accessible to other local processes. Do not expose it through a network proxy. Operator commands use a separate Unix socket in the server's private temporary directory. If the socket path is too long, set `TMPDIR` to a shorter temporary directory you trust. Graceful shutdown stops the owned child; forced termination, crash recovery, and GPU memory measurement are outside this MVP.
+The raw inference API listens only on IPv4 loopback and does not authenticate clients. Do not proxy it directly to the network. For a temporary authenticated HTTPS endpoint on a private LAN and a loopback-only browser chat, see the [LAN demo](demo/README.md). Operator commands use a separate Unix socket in the server's private temporary directory. If the socket path is too long, set `TMPDIR` to a shorter temporary directory you trust. Graceful shutdown stops the owned child; forced termination, crash recovery, and GPU memory measurement are outside this MVP.
 
 ## Add an installed Ollama model
 
