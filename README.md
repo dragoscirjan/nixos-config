@@ -230,6 +230,10 @@ This section provides a detailed list of packages installed with each profile, c
 | `kiro`                       |      ❌       |        ✅        |
 | `antigravity`                |      ❌       |        ✅        |
 
+Antigravity uses the default package from [`jacopone/antigravity-nix`](https://github.com/jacopone/antigravity-nix), not the nixpkgs package, on full-profile NixOS, standalone Linux/Home Manager, and macOS hosts. The version is pinned by `flake.lock`.
+
+To fetch the latest packaged version without updating nixpkgs, run `nix flake update antigravity-nix` from the repository root, then validate the affected configuration before applying it. `checks.x86_64-linux.antigravity-current` and `checks.aarch64-darwin.antigravity-current` verify that all full-profile hosts install the package from that input.
+
 ### Languages
 
 | Package                      | Basic Profile | Extended Profile |
