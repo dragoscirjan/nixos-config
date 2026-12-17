@@ -92,17 +92,13 @@ cp ~/.config/nixos/hosts/vm-nixos/configuration.nix ~/.config/nixos/hosts/$(host
 sudo nixos-rebuild switch --flake ~/.config/nixos#$(hostname)
 ```
 
-## Synergy on NixOS
+## Synergy on macOS and Linux
 
-`tw-nixos` and `vm-nixos` install the Synergy version selected by `synergyVersion` in `flake.nix`. The `synergy-install.service` fetches a fresh guest download token from the vendor page, then installs or updates the system Flatpak. No download token belongs in the configuration.
+Set `synergyVersion` in `flake.nix`. The shared installer downloads that exact release using a guest token from the vendor. It reinstalls on every run, even if the same version is already present. No vendor login is needed for the download. If the vendor does not publish the requested package, installation fails instead of selecting another release.
 
-After applying your host rebuild, close and reopen Synergy. If the version has not changed, inspect the installer log:
-
-```bash
-journalctl -u synergy-install.service -b --no-pager
-```
-
-Download and installation errors fail this service instead of reporting success. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
+- **Apple Silicon macOS:** Quit Synergy before rebuilding. On `mac-m1` and `mac-m5`, Home Manager replaces `/Applications/Synergy.app` on each activation. A download or copy failure leaves the existing app in place.
+- **x86_64 NixOS:** On `tw-nixos` and `vm-nixos`, `synergy-install.service` reinstalls the system Flatpak on boot and when switching configurations. To diagnose a failure, run `journalctl -u synergy-install.service -b --no-pager`.
+- **Other x86_64 Linux:** From the repo root, run `nix run .#install-synergy`. Ubuntu 22.04/24.04/26.04 and Debian 12/13 use the vendor DEB. Fedora 42–44 uses the vendor RPM and requires its runtime dependencies to be installed. Arch uses the vendor Flatpak and requires Flatpak to be installed. On other distributions with Flatpak, run `nix run .#install-synergy -- --flatpak`.
 
 ## Structure
 

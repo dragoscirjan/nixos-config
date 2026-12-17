@@ -1,7 +1,7 @@
 # nix-darwin system module — shared by mac-m1 and mac-m5. Both hosts import
 # this file as-is (identical config); only hostName/computerName/primaryUser
 # differ, set in each host's own hosts/darwin/<name>/configuration.nix.
-{ pkgs, lib, home-manager, mac-app-util, ... }:
+{ pkgs, lib, home-manager, mac-app-util, synergyVersion, ... }:
 
 {
   # mac-app-util.darwinModules.default is already wired in flake.nix's
@@ -44,7 +44,7 @@
 
   home-manager.useGlobalPkgs = true;
   home-manager.useUserPackages = true;
-  home-manager.extraSpecialArgs = { isHomeManager = true; };
+  home-manager.extraSpecialArgs = { isHomeManager = true; inherit synergyVersion; };
   # mac-app-util's home-manager module symlinks Nix-installed .app bundles
   # into ~/Applications/Home Manager Apps, so Spotlight/Launchpad/Finder
   # can find them (Nix packages otherwise only land in the store).

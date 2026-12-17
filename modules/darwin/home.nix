@@ -4,7 +4,7 @@
 # not assumed) — GUI apps with no Darwin support, or that fail their own
 # outPath eval (e.g. steam), are excluded; the real gap is filled by
 # Homebrew casks/brews (modules/darwin/homebrew.nix) instead.
-{ config, pkgs, lib, ... }:
+{ config, pkgs, lib, synergyVersion, ... }:
 
 let
   availableHere = lib.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform);
@@ -91,12 +91,10 @@ in
   # modules/templates/app/ai-llm-basic.nix).
   home.activation.ensureLlamaModelsDir = aiLlmBasic.home.activation.ensureLlamaModelsDir;
 
-  # Synergy 3 does not have a Homebrew cask or a Darwin nixpkgs package.
-  # Install the vendor-supplied Apple Silicon app when it is not present.
+  # Reinstall the configured Synergy release on every activation.
   home.activation.installSynergy = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    if [[ ! -d "/Applications/Synergy.app" ]]; then
-      run ${./../../install-synergy.sh}
-    fi
+    run /usr/bin/env PATH="/usr/bin:/bin:$PATH" ${pkgs.bash}/bin/bash \
+      ${./../../install-synergy.sh} ${lib.escapeShellArg synergyVersion}
   '';
 
   # chezmoi: init/apply dotfiles on first Home Manager activation (see
