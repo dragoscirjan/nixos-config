@@ -44,11 +44,6 @@
       };
       antigravityModule = { nixpkgs.overlays = [ antigravityOverlay ]; };
 
-      antigravityOverlay = final: prev: {
-        antigravity = inputs.antigravity-nix.packages.${final.stdenv.hostPlatform.system}.default;
-      };
-      antigravityModule = { nixpkgs.overlays = [ antigravityOverlay ]; };
-
       pkgsFor = system: import nixpkgs {
         inherit system;
         overlays = [ antigravityOverlay ];
