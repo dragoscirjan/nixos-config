@@ -37,7 +37,12 @@
     let
       linuxSystem = "x86_64-linux";
       darwinSystem = "aarch64-darwin"; # Assuming Apple Silicon; change to x86_64-darwin if Intel
-      synergyVersion = "3.6.3";
+      synergyVersion = "3.9.1";
+
+      antigravityOverlay = final: prev: {
+        antigravity = inputs.antigravity-nix.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+      antigravityModule = { nixpkgs.overlays = [ antigravityOverlay ]; };
 
       antigravityOverlay = final: prev: {
         antigravity = inputs.antigravity-nix.packages.${final.stdenv.hostPlatform.system}.default;
