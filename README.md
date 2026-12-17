@@ -92,6 +92,18 @@ cp ~/.config/nixos/hosts/vm-nixos/configuration.nix ~/.config/nixos/hosts/$(host
 sudo nixos-rebuild switch --flake ~/.config/nixos#$(hostname)
 ```
 
+## Synergy on NixOS
+
+`tw-nixos` and `vm-nixos` install the Synergy version selected by `synergyVersion` in `flake.nix`. The `synergy-install.service` fetches a fresh guest download token from the vendor page, then installs or updates the system Flatpak. No download token belongs in the configuration.
+
+After applying your host rebuild, close and reopen Synergy. If the version has not changed, inspect the installer log:
+
+```bash
+journalctl -u synergy-install.service -b --no-pager
+```
+
+Download and installation errors fail this service instead of reporting success. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
+
 ## Structure
 
 ```
