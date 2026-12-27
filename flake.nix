@@ -184,10 +184,23 @@
         "${linuxSystem}" = {
           install-synergy = installSynergy linuxPkgs;
           llamactl-qualification = qualificationEnvironments.${linuxSystem}.launcher;
+          local-llm = linuxPkgs.callPackage ./packages/local-llm { };
         };
         "${darwinSystem}" = {
           install-synergy = installSynergy darwinPkgs;
           llamactl-qualification = qualificationEnvironments.${darwinSystem}.launcher;
+          local-llm = darwinPkgs.callPackage ./packages/local-llm { };
+        };
+      };
+
+      apps = {
+        "${linuxSystem}".local-llm = {
+          type = "app";
+          program = "${self.packages.${linuxSystem}.local-llm}/bin/local-llm";
+        };
+        "${darwinSystem}".local-llm = {
+          type = "app";
+          program = "${self.packages.${darwinSystem}.local-llm}/bin/local-llm";
         };
       };
 
