@@ -32,15 +32,19 @@ class ServerTests(unittest.TestCase):
         self,
         models: dict[str, int] | None = None,
         *,
+        llama_extra: dict[str, dict[str, object]] | None = None,
         ollama: dict[str, object] | None = None,
         lm_studio: dict[str, object] | None = None,
         mlx: dict[str, object] | None = None,
+        allowed_hosts: list[str] | None = None,
     ) -> None:
         directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="llm-test-"))
         )
         self.artifact = directory / "test.gguf"
         self.artifact.write_text("fixture, not model weights", encoding="utf-8")
+        self.draft_artifact = directory / "draft.gguf"
+        self.draft_artifact.write_text("fixture draft", encoding="utf-8")
         executable = directory / "llama-server"
         executable.write_text(
             f"#!{sys.executable}\n{(FIXTURES / 'llama_server.py').read_text(encoding='utf-8')}",
@@ -48,27 +52,36 @@ class ServerTests(unittest.TestCase):
         )
         executable.chmod(0o700)
         models = models or {"ripple-fast": 2048, "ripple-long": 4096}
+        extra = llama_extra or {}
         config = directory / "config.json"
-        config.write_text(
-            json.dumps(
-                {
-                    "port": 0,
-                    "models": {
-                        name: {
-                            "backend": "llama.cpp",
-                            "executable": str(executable),
-                            "artifact": str(self.artifact),
-                            "contextSize": size,
+        payload: dict[str, object] = {
+            "port": 0,
+            "models": {
+                name: {
+                    "backend": "llama.cpp",
+                    "executable": str(executable),
+                    "artifact": str(self.artifact),
+                    "contextSize": size,
+                    **(
+                        {
+                            k: (
+                                str(self.draft_artifact)
+                                if k == "draftArtifact" and v == "__DRAFT__"
+                                else v
+                            )
+                            for k, v in extra.get(name, {}).items()
                         }
-                        for name, size in models.items()
-                    }
-                    | (ollama or {})
-                    | (lm_studio or {})
-                    | (mlx or {}),
+                    ),
                 }
-            ),
-            encoding="utf-8",
-        )
+                for name, size in models.items()
+            }
+            | (ollama or {})
+            | (lm_studio or {})
+            | (mlx or {}),
+        }
+        if allowed_hosts is not None:
+            payload["allowedHosts"] = allowed_hosts
+        config.write_text(json.dumps(payload), encoding="utf-8")
         app = self.enterContext(
             subprocess.Popen(
                 [sys.executable, "-B", str(ENTRY), "serve", str(config)],
@@ -721,3 +734,122 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status, 400)
             self.assertEqual(json.load(response)["error"]["code"], "unsupported_option")
         self.assertEqual(self.events(), [])
+
+    def test_accepts_librechat_openai_options_and_multipart_text_messages(self):
+        self.serve()
+        with self.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": "ripple-fast",
+                "messages": [
+                    {"role": "developer", "content": "Be concise."},
+                    {
+                        "role": "user",
+                        "name": "owner",
+                        "content": [
+                            {"type": "text", "text": "Hello "},
+                            {"type": "text", "text": "from LibreChat"},
+                        ],
+                    },
+                ],
+                "max_completion_tokens": 64,
+                "stop": ["\n\n"],
+                "frequency_penalty": 0,
+                "presence_penalty": 0,
+                "seed": 42,
+                "n": 1,
+                "user": "librechat-user-1",
+                "stream": False,
+            },
+        ) as response:
+            self.assertEqual(response.status, 200)
+            answer = json.load(response)
+        self.assertEqual(answer["model"], "ripple-fast")
+        self.assertEqual(answer["choices"][0]["message"]["content"], "test.gguf:2048")
+
+    def test_rejects_multimodal_image_parts_without_starting_backend(self):
+        self.serve()
+        with self.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": "ripple-fast",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Describe this"},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "https://example.invalid/a.png"},
+                            },
+                        ],
+                    }
+                ],
+            },
+        ) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual(json.load(response)["error"]["code"], "unsupported_option")
+        self.assertEqual(self.events(), [])
+
+    def test_allows_configured_container_bridge_host_header_for_librechat(self):
+        self.serve(allowed_hosts=["host.docker.internal"])
+        connection = http.client.HTTPConnection(
+            self.url.hostname, self.url.port, timeout=5
+        )
+        try:
+            connection.request(
+                "GET",
+                "/v1/models",
+                headers={"Host": f"host.docker.internal:{self.url.port}"},
+            )
+            with connection.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(
+                    [m["id"] for m in json.load(response)["data"]],
+                    ["ripple-fast", "ripple-long"],
+                )
+        finally:
+            connection.close()
+
+    def test_llama_cpp_speculative_decoding_draft_and_ngram_modes(self):
+        self.serve(
+            {"llama-draft": 4096, "ripple-ngram": 2048},
+            llama_extra={
+                "llama-draft": {
+                    "specType": "draft-simple",
+                    "draftArtifact": "__DRAFT__",
+                    "draftMaxTokens": 5,
+                },
+                "ripple-ngram": {"specType": "ngram-mod"},
+            },
+        )
+        with self.chat("llama-draft") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response)["choices"][0]["message"]["content"],
+                "test.gguf:4096:spec=draft-simple:draft=draft.gguf:n=5",
+            )
+        with self.chat("ripple-ngram") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response)["choices"][0]["message"]["content"],
+                "test.gguf:2048:spec=ngram-mod",
+            )
+
+    def test_mlx_speculative_decoding_loads_draft_checkpoint(self):
+        target = self.mlx_fixture("Llama-70B")
+        draft = self.mlx_fixture("Llama-1B-draft")
+        spec_profile = {
+            **target,
+            "draftArtifact": draft["artifact"],
+            "draftMaxTokens": 4,
+        }
+        self.serve(mlx={"llama-mlx-spec": spec_profile})
+        with self.chat("llama-mlx-spec") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response)["choices"][0]["message"]["content"],
+                "Llama-70B+draft=Llama-1B-draft:n=4",
+            )

@@ -18,6 +18,9 @@ for argument in (
 ):
     parser.add_argument(f"--{argument}", required=True)
 parser.add_argument("--no-webui", action="store_true", required=True)
+parser.add_argument("--spec-type")
+parser.add_argument("--spec-draft-model")
+parser.add_argument("--spec-draft-n-max", type=int)
 args = parser.parse_args()
 artifact = Path(args.model)
 events = artifact.with_suffix(".events")
@@ -64,6 +67,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         record(f"chat:{args.alias}")
         content = f"{artifact.name}:{args.ctx_size}"
+        if args.spec_type:
+            content += f":spec={args.spec_type}"
+        if args.spec_draft_model:
+            content += f":draft={Path(args.spec_draft_model).name}"
+        if args.spec_draft_n_max is not None:
+            content += f":n={args.spec_draft_n_max}"
         if args.alias == "misdirected":
             self.respond(421, {})
             return

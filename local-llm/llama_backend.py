@@ -20,11 +20,30 @@ from backend_process import (
 )
 
 
+SPEC_TYPES = frozenset(
+    {
+        "draft-simple",
+        "draft-eagle3",
+        "draft-mtp",
+        "draft-dflash",
+        "ngram-simple",
+        "ngram-map-k",
+        "ngram-map-k4v",
+        "ngram-mod",
+        "ngram-cache",
+    }
+)
+DRAFT_REQUIRED_SPEC_TYPES = frozenset({"draft-simple", "draft-eagle3", "draft-dflash"})
+
+
 @dataclass(frozen=True)
 class Profile:
     executable: str
     artifact: str
     context_size: int
+    spec_type: str | None = None
+    draft_artifact: str | None = None
+    draft_max_tokens: int | None = None
 
 
 class LlamaBackend:
@@ -57,25 +76,32 @@ class LlamaBackend:
                 os.open(self.key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
             ) as file:
                 file.write(key + "\n")
+            command = [
+                profile.executable,
+                "--host",
+                LOOPBACK,
+                "--port",
+                str(port),
+                "--model",
+                profile.artifact,
+                "--alias",
+                name,
+                "--ctx-size",
+                str(profile.context_size),
+                "--parallel",
+                "1",
+                "--api-key-file",
+                str(self.key_file),
+                "--no-webui",
+            ]
+            if profile.spec_type is not None:
+                command.extend(["--spec-type", profile.spec_type])
+            if profile.draft_artifact is not None:
+                command.extend(["--spec-draft-model", profile.draft_artifact])
+            if profile.draft_max_tokens is not None:
+                command.extend(["--spec-draft-n-max", str(profile.draft_max_tokens)])
             process = subprocess.Popen(
-                [
-                    profile.executable,
-                    "--host",
-                    LOOPBACK,
-                    "--port",
-                    str(port),
-                    "--model",
-                    profile.artifact,
-                    "--alias",
-                    name,
-                    "--ctx-size",
-                    str(profile.context_size),
-                    "--parallel",
-                    "1",
-                    "--api-key-file",
-                    str(self.key_file),
-                    "--no-webui",
-                ],
+                command,
                 env={
                     key: value
                     for key, value in os.environ.items()

@@ -19,6 +19,8 @@ ENTRY = Path(__file__).with_name("mlx_worker.py").resolve()
 class MLXProfile:
     executable: str
     artifact: Path
+    draft_artifact: Path | None = None
+    draft_max_tokens: int | None = None
 
 
 class MLXBackend:
@@ -55,11 +57,23 @@ class MLXBackend:
             # MLX-LM uses the request model as a path and echoes it in the response.
             # Give it one local path whose spelling is exactly the public alias.
             (work / name).symlink_to(artifact, target_is_directory=True)
+            command = [profile.executable, "-B", str(ENTRY), str(self.socket), name]
+            if profile.draft_artifact is not None:
+                draft = profile.draft_artifact.resolve(strict=True)
+                if not (draft / "config.json").is_file():
+                    raise StartupError
+                draft_link = "__draft__"
+                (work / draft_link).symlink_to(draft, target_is_directory=True)
+                command.extend(["--draft-model", draft_link])
+                if profile.draft_max_tokens is not None:
+                    command.extend(
+                        ["--num-draft-tokens", str(profile.draft_max_tokens)]
+                    )
             cancel.check()
             env = os.environ | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
             env.pop("MLXLM_USE_MODELSCOPE", None)
             child = subprocess.Popen(
-                [profile.executable, "-B", str(ENTRY), str(self.socket), name],
+                command,
                 cwd=work,
                 env=env,
                 stdin=subprocess.DEVNULL,

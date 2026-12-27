@@ -26,7 +26,7 @@ from backend_process import (
     UnixClient,
     Worker,
 )
-from llama_backend import LlamaBackend, Profile
+from llama_backend import DRAFT_REQUIRED_SPEC_TYPES, SPEC_TYPES, LlamaBackend, Profile
 from lm_studio_backend import (
     LMStudioBackend,
     LMStudioError,
@@ -68,9 +68,14 @@ def read_lm_studio_token(path: str) -> str:
     return token
 
 
-def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def read_server_settings(
+    path: Path,
+) -> tuple[int, dict[str, ModelProfile], tuple[str, ...]]:
     config = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) - {"port", "models"}:
+    if not isinstance(config, dict) or set(config) - {"port", "models", "allowedHosts"}:
         raise ValueError("Expected a JSON configuration with port and models.")
     port, models = config.get("port", 8080), config.get("models")
     if (
@@ -80,24 +85,52 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
         or not models
     ):
         raise ValueError("Configure a valid port and at least one named model.")
+    raw_hosts = config.get("allowedHosts", [])
+    if not isinstance(raw_hosts, list) or not all(
+        isinstance(host, str) and HOSTNAME_RE.fullmatch(host) for host in raw_hosts
+    ):
+        raise ValueError("allowedHosts must be a list of valid hostnames.")
+    allowed_hosts = tuple(raw_hosts)
     profiles: dict[str, ModelProfile] = {}
     for name, profile in models.items():
         if not isinstance(profile, dict):
             raise ValueError("Each named model needs a configuration object.")
         if profile.get("backend") == "mlx-lm":
+            allowed_mlx = {
+                "backend",
+                "executable",
+                "artifact",
+                "draftArtifact",
+                "draftMaxTokens",
+            }
+            draft_raw = profile.get("draftArtifact")
+            draft_tokens = profile.get("draftMaxTokens")
             if (
-                set(profile) != {"backend", "executable", "artifact"}
+                set(profile) - allowed_mlx
+                or not {"backend", "executable", "artifact"}.issubset(profile)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
                 or name in {".", ".."}
                 or not absolute_path(profile.get("executable"))
                 or not absolute_path(profile.get("artifact"))
+                or (draft_raw is not None and not absolute_path(draft_raw))
+                or (
+                    draft_tokens is not None
+                    and (
+                        draft_raw is None
+                        or type(draft_tokens) is not int
+                        or not 1 <= draft_tokens <= 64
+                    )
+                )
             ):
                 raise ValueError(
                     "Configure an MLX-LM Python executable and local model directory; "
                     "MLX-LM uses the model's context settings."
                 )
             profiles[name] = MLXProfile(
-                profile["executable"], Path(profile["artifact"])
+                profile["executable"],
+                Path(profile["artifact"]),
+                Path(draft_raw) if draft_raw is not None else None,
+                draft_tokens,
             )
             continue
         if (
@@ -134,11 +167,55 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
             raise ValueError("llama.cpp and Ollama need an absolute executable path.")
         if (
             profile.get("backend") == "llama.cpp"
-            and set(profile) == {"backend", "executable", "artifact", "contextSize"}
+            and {"backend", "executable", "artifact", "contextSize"}.issubset(profile)
+            and not (
+                set(profile)
+                - {
+                    "backend",
+                    "executable",
+                    "artifact",
+                    "contextSize",
+                    "specType",
+                    "draftArtifact",
+                    "draftMaxTokens",
+                }
+            )
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
             and absolute_path(profile.get("artifact"))
         ):
-            profiles[name] = Profile(profile["executable"], profile["artifact"], size)
+            spec_type = profile.get("specType")
+            draft_artifact = profile.get("draftArtifact")
+            draft_tokens = profile.get("draftMaxTokens")
+            if spec_type is not None and spec_type not in SPEC_TYPES:
+                raise ValueError("Unsupported llama.cpp specType.")
+            if draft_artifact is not None and not absolute_path(draft_artifact):
+                raise ValueError("llama.cpp draftArtifact must be an absolute path.")
+            if spec_type in DRAFT_REQUIRED_SPEC_TYPES and draft_artifact is None:
+                raise ValueError(
+                    f"llama.cpp specType '{spec_type}' requires draftArtifact."
+                )
+            if (
+                spec_type is not None
+                and spec_type.startswith("ngram-")
+                and draft_artifact is not None
+            ):
+                raise ValueError(
+                    f"llama.cpp specType '{spec_type}' does not use a draftArtifact."
+                )
+            if draft_artifact is not None and spec_type is None:
+                spec_type = "draft-simple"
+            if draft_tokens is not None and (
+                type(draft_tokens) is not int or not 1 <= draft_tokens <= 64
+            ):
+                raise ValueError("draftMaxTokens must be an integer between 1 and 64.")
+            profiles[name] = Profile(
+                profile["executable"],
+                profile["artifact"],
+                size,
+                spec_type,
+                draft_artifact,
+                draft_tokens,
+            )
         elif (
             profile.get("backend") == "ollama"
             and set(profile)
@@ -155,6 +232,11 @@ def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
             raise ValueError(
                 "Configure a llama.cpp, Ollama, LM Studio, or MLX-LM model."
             )
+    return port, profiles, allowed_hosts
+
+
+def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
+    port, profiles, _ = read_server_settings(path)
     return port, profiles
 
 
@@ -393,6 +475,51 @@ class Service:
             ) from exc
 
 
+def _normalize_message(message: object) -> dict[str, str]:
+    if not isinstance(message, dict) or set(message) - {"role", "content", "name"}:
+        raise ApiError(
+            400,
+            "invalid_chat",
+            "Use text messages with system, developer, user, or assistant roles.",
+        )
+    role = message.get("role")
+    if role not in ("system", "developer", "user", "assistant"):
+        raise ApiError(
+            400,
+            "invalid_chat",
+            "Use text messages with system, developer, user, or assistant roles.",
+        )
+    if "name" in message and message["name"] is not None:
+        if not isinstance(message["name"], str) or len(message["name"]) > 256:
+            raise ApiError(400, "invalid_chat", "Message name must be a short string.")
+    content = message.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list) and content:
+        parts: list[str] = []
+        for part in content:
+            if not isinstance(part, dict) or not isinstance(part.get("type"), str):
+                raise ApiError(400, "invalid_chat", "Invalid message content part.")
+            if part["type"] != "text":
+                raise ApiError(
+                    400,
+                    "unsupported_option",
+                    "This server supports text message content only.",
+                )
+            if set(part) != {"type", "text"} or not isinstance(part.get("text"), str):
+                raise ApiError(400, "invalid_chat", "Invalid text content part.")
+            parts.append(part["text"])
+        text = "".join(parts)
+    else:
+        raise ApiError(
+            400,
+            "invalid_chat",
+            "Use text messages with system, developer, user, or assistant roles.",
+        )
+    normalized_role = "system" if role == "developer" else role
+    return {"role": normalized_role, "content": text}
+
+
 def validate_chat(data: object) -> dict:
     if (
         not isinstance(data, dict)
@@ -401,67 +528,146 @@ def validate_chat(data: object) -> dict:
     ):
         raise ApiError(400, "invalid_chat", "Provide a model name and text messages.")
     messages = data.get("messages")
-    if (
-        not isinstance(messages, list)
-        or not messages
-        or not all(
-            isinstance(message, dict)
-            and set(message) == {"role", "content"}
-            and message["role"] in ("system", "user", "assistant")
-            and isinstance(message["content"], str)
-            for message in messages
-        )
-    ):
+    if not isinstance(messages, list) or not messages:
         raise ApiError(
             400,
             "invalid_chat",
-            "Use text messages with system, user, or assistant roles.",
+            "Use text messages with system, developer, user, or assistant roles.",
         )
-    if set(data) - {
+    normalized_messages = [_normalize_message(message) for message in messages]
+    allowed_keys = {
         "model",
         "messages",
         "stream",
         "max_tokens",
+        "max_completion_tokens",
         "temperature",
         "top_p",
-    }:
+        "stop",
+        "frequency_penalty",
+        "presence_penalty",
+        "seed",
+        "n",
+        "user",
+        "stream_options",
+    }
+    if set(data) - allowed_keys:
         raise ApiError(
             400,
             "unsupported_option",
-            "This server supports only model, messages, stream, max_tokens, temperature, and top_p.",
+            "Unsupported chat completion option.",
         )
-    if (
-        type(data.get("stream", False)) is not bool
-        or (
-            "max_tokens" in data
-            and (
-                type(data["max_tokens"]) is not int
-                or not 1 <= data["max_tokens"] <= 2147483647
-            )
-        )
-        or any(
-            key in data
-            and (type(data[key]) not in (int, float) or not 0 <= data[key] <= maximum)
-            for key, maximum in (("temperature", 2), ("top_p", 1))
-        )
-    ):
+
+    stream = data.get("stream", False)
+    if stream is None:
+        stream = False
+    if type(stream) is not bool:
         raise ApiError(
             400,
             "invalid_option",
             "Check the types and ranges of the completion options.",
         )
-    return data
+
+    cleaned: dict[str, object] = {
+        "model": data["model"],
+        "messages": normalized_messages,
+    }
+    if "stream" in data and data["stream"] is not None:
+        cleaned["stream"] = stream
+
+    max_tokens = data.get("max_tokens")
+    max_completion_tokens = data.get("max_completion_tokens")
+    if max_tokens is not None and max_completion_tokens is not None:
+        raise ApiError(
+            400,
+            "invalid_option",
+            "Provide either max_tokens or max_completion_tokens, not both.",
+        )
+    token_limit = max_tokens if max_tokens is not None else max_completion_tokens
+    if token_limit is not None:
+        if type(token_limit) is not int or not 1 <= token_limit <= 2147483647:
+            raise ApiError(
+                400,
+                "invalid_option",
+                "Check the types and ranges of the completion options.",
+            )
+        cleaned["max_tokens"] = token_limit
+
+    for key, minimum, maximum in (
+        ("temperature", 0, 2),
+        ("top_p", 0, 1),
+        ("frequency_penalty", -2, 2),
+        ("presence_penalty", -2, 2),
+    ):
+        if key in data and data[key] is not None:
+            value = data[key]
+            if type(value) not in (int, float) or not minimum <= value <= maximum:
+                raise ApiError(
+                    400,
+                    "invalid_option",
+                    "Check the types and ranges of the completion options.",
+                )
+            cleaned[key] = value
+
+    if "stop" in data and data["stop"] is not None:
+        stop = data["stop"]
+        if isinstance(stop, str) and len(stop) <= 256:
+            cleaned["stop"] = stop
+        elif (
+            isinstance(stop, list)
+            and 1 <= len(stop) <= 4
+            and all(isinstance(item, str) and len(item) <= 256 for item in stop)
+        ):
+            cleaned["stop"] = stop
+        else:
+            raise ApiError(
+                400,
+                "invalid_option",
+                "stop must be a string or a list of up to 4 strings.",
+            )
+
+    if "seed" in data and data["seed"] is not None:
+        if type(data["seed"]) is not int:
+            raise ApiError(400, "invalid_option", "seed must be an integer.")
+        cleaned["seed"] = data["seed"]
+
+    if "n" in data and data["n"] is not None:
+        if type(data["n"]) is not int or data["n"] < 1:
+            raise ApiError(400, "invalid_option", "n must be a positive integer.")
+        if data["n"] != 1:
+            raise ApiError(400, "unsupported_option", "Only n=1 is supported.")
+
+    if "user" in data and data["user"] is not None:
+        if not isinstance(data["user"], str) or len(data["user"]) > 256:
+            raise ApiError(400, "invalid_option", "user must be a short string.")
+
+    if "stream_options" in data and data["stream_options"] is not None:
+        opts = data["stream_options"]
+        if not stream:
+            raise ApiError(
+                400, "invalid_option", "stream_options requires stream=true."
+            )
+        if (
+            not isinstance(opts, dict)
+            or set(opts) - {"include_usage"}
+            or any(type(v) is not bool for v in opts.values())
+        ):
+            raise ApiError(400, "invalid_option", "Invalid stream_options.")
+        cleaned["stream_options"] = opts
+
+    return cleaned
 
 
 def serve(path: Path) -> None:
-    port, profiles = read_config(path)
+    port, profiles, allowed_hosts = read_server_settings(path)
     stopped = Event()
+    permitted_names = (LOOPBACK, "localhost", *allowed_hosts)
 
     class Inference(Handler):
         def dispatch(self) -> None:
-            hosts = [f"{name}:{server.server_port}" for name in (LOOPBACK, "localhost")]
+            hosts = [f"{name}:{server.server_port}" for name in permitted_names]
             if server.server_port == 80:
-                hosts.extend((LOOPBACK, "localhost"))
+                hosts.extend(permitted_names)
             host = self.headers.get_all("Host")
             if (
                 not host
