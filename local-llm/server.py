@@ -468,10 +468,12 @@ class Service:
                 "The configured Ollama model is not available locally.",
             ) from exc
         except StartupError as exc:
+            base = "The backend could not start or did not report the configured model ready."
+            detail = str(exc).strip()
             raise ApiError(
                 503,
                 "backend_start_failed",
-                "The backend could not start or did not report the configured model ready.",
+                f"{base} ({detail})" if detail else base,
             ) from exc
 
 

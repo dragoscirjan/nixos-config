@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import select
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -33,6 +34,11 @@ def record(event: str) -> None:
 
 record(f"start:{args.alias}")
 if args.alias == "broken":
+    print(
+        "error loading model: unknown model architecture: 'ricursive'",
+        file=sys.stderr,
+        flush=True,
+    )
     raise SystemExit(17)
 
 

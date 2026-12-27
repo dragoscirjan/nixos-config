@@ -33,6 +33,10 @@ class CatalogTests(unittest.TestCase):
             "mistral-medium-3.5-mlx",
             "nemotron-3-5-super",
             "llama-3.3-70b-mlx",
+            "qwen4-35b-a3b",
+            "qwen4-35b-a3b-spec-mtp",
+            "qwen4-35b-a3b-q8-spec-mtp",
+            "qwen4-35b-a3b-mlx",
             "qwen3-coder-next",
             "gemma-3-1b",
             "gemma-4-26b",
@@ -246,6 +250,8 @@ class CatalogTests(unittest.TestCase):
             "llama-3.3-70b-mlx-spec",
             "llama-3.3-70b-gguf-spec",
             "gemma-4-26b-spec",
+            "qwen4-35b-a3b-spec-mtp",
+            "qwen4-35b-a3b-q8-spec-mtp",
             "qwen2.5-72b-mlx-spec",
             "qwen3-coder-30b-a3b-spec",
         }
@@ -348,6 +354,204 @@ models:
         self.assertEqual(profile.spec_type, "draft-simple")
         self.assertEqual(profile.draft_artifact, str(draft))
         self.assertEqual(profile.draft_max_tokens, 5)
+
+    def test_render_prepare_text_rewrites_hf_to_uvx_when_hf_is_missing(self) -> None:
+        import catalog
+
+        entry = catalog.load_catalog(catalog.DEFAULT_CATALOG).models["ripple-fast"]
+        with_hf = catalog.render_prepare_text(
+            entry,
+            env={"HOME": "/tmp/test-home"},
+            path_lookup=lambda cmd: "/bin/hf" if cmd == "hf" else None,
+        )
+        self.assertIn("hf download AtomicChat/Ripple-65B-Preview-GGUF", with_hf)
+        self.assertNotIn("uvx --from huggingface_hub", with_hf)
+
+        with_uvx = catalog.render_prepare_text(
+            entry,
+            env={"HOME": "/tmp/test-home"},
+            path_lookup=lambda cmd: "/bin/uvx" if cmd == "uvx" else None,
+        )
+        self.assertIn(
+            "uvx --from huggingface_hub hf download AtomicChat/Ripple-65B-Preview-GGUF",
+            with_uvx,
+        )
+
+    def test_local_llm_llama_server_env_overrides_default_executable(self) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        custom_bin = directory / "custom-llama-server"
+        custom_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        custom_bin.chmod(0o700)
+        entry = catalog.load_catalog(catalog.DEFAULT_CATALOG).models["ripple-fast"]
+
+        default_status = catalog.check_model_ready(
+            entry,
+            env={"HOME": str(directory)},
+            path_lookup=lambda cmd: (
+                "/bin/llama-server" if cmd == "llama-server" else None
+            ),
+        )
+        self.assertEqual(default_status.resolved_executable, "/bin/llama-server")
+
+        override_status = catalog.check_model_ready(
+            entry,
+            env={
+                "HOME": str(directory),
+                "LOCAL_LLM_LLAMA_SERVER": str(custom_bin),
+            },
+            path_lookup=lambda cmd: None,
+        )
+        self.assertEqual(override_status.resolved_executable, str(custom_bin.resolve()))
+
+    def test_preflight_detects_partial_split_gguf_and_revision_update(self) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        cache_dir = directory / "gguf" / "SplitModel"
+        shard_dir = cache_dir / "UD-IQ2_XXS"
+        shard_dir.mkdir(parents=True)
+
+        pinned = "a" * 40
+        entry = catalog.CatalogEntry(
+            name="split-model",
+            backend="llama.cpp",
+            description="Split GGUF test",
+            how_it_works="Multi-shard GGUF",
+            prepare=(
+                f"hf download example/Split-GGUF --revision {pinned} "
+                '--local-dir "$LLAMA_CACHE/SplitModel"'
+            ),
+            executable=str(fake_bin),
+            artifact="$LLAMA_CACHE/SplitModel/UD-IQ2_XXS/Model-00001-of-00002.gguf",
+            context_size=4096,
+        )
+        env = {"HOME": str(directory), "LLAMA_CACHE": str(directory / "gguf")}
+
+        # Neither shard exists -> missing
+        missing = catalog.check_model_ready(entry, env=env)
+        self.assertEqual(missing.state, "missing")
+        self.assertFalse(missing.ready)
+
+        # Only shard 1 of 2 exists -> partial
+        (shard_dir / "Model-00001-of-00002.gguf").write_bytes(b"GGUF")
+        partial = catalog.check_model_ready(entry, env=env)
+        self.assertEqual(partial.state, "partial")
+        self.assertFalse(partial.ready)
+        self.assertTrue(any("00002-of-00002" in m for m in partial.missing))
+
+        # Both shards exist + matching local HF metadata -> ready
+        (shard_dir / "Model-00002-of-00002.gguf").write_bytes(b"GGUF")
+        meta = (
+            cache_dir
+            / ".cache"
+            / "huggingface"
+            / "download"
+            / "UD-IQ2_XXS"
+            / "Model-00001-of-00002.gguf.metadata"
+        )
+        meta.parent.mkdir(parents=True)
+        meta.write_text(f"{pinned}\netag\n12345\n", encoding="utf-8")
+        ready = catalog.check_model_ready(entry, env=env)
+        self.assertEqual(ready.state, "ready")
+        self.assertTrue(ready.ready)
+
+        # Stale local metadata revision vs pinned -> update
+        stale = "b" * 40
+        meta.write_text(f"{stale}\netag\n12345\n", encoding="utf-8")
+        needs_update = catalog.check_model_ready(entry, env=env)
+        self.assertEqual(needs_update.state, "update")
+        self.assertTrue(needs_update.ready)
+        self.assertIsNotNone(needs_update.update_reason)
+
+        # Matching local metadata, but --check-updates sees newer upstream SHA -> update
+        meta.write_text(f"{pinned}\netag\n12345\n", encoding="utf-8")
+        upstream_new = catalog.check_model_ready(
+            entry,
+            env=env,
+            check_updates=True,
+            upstream_lookup=lambda repo: (
+                "c" * 40 if repo == "example/Split-GGUF" else None
+            ),
+        )
+        self.assertEqual(upstream_new.state, "update")
+        self.assertIn("cccccccc", upstream_new.update_reason or "")
+
+    def test_extract_download_steps_covers_hf_speculative_and_ollama(self) -> None:
+        import catalog
+
+        cat = catalog.load_catalog(catalog.DEFAULT_CATALOG)
+        env = {
+            "HOME": "/tmp/test-home",
+            "LLAMA_CACHE": "/tmp/test-home/Models/gguf",
+            "OLLAMA_MODELS": "/tmp/test-home/.ollama/models",
+            "LOCAL_LLM_MLX_DIR": "/tmp/test-home/Models/mlx",
+        }
+
+        def have_hf(cmd: str) -> str | None:
+            return f"/bin/{cmd}" if cmd in {"hf", "ollama"} else None
+
+        # Single GGUF HF download
+        ripple_steps = catalog.extract_download_steps(
+            cat.models["ripple-fast"], env=env, path_lookup=have_hf
+        )
+        self.assertEqual(len(ripple_steps), 1)
+        self.assertEqual(
+            ripple_steps[0].argv[:3],
+            ("/bin/hf", "download", "AtomicChat/Ripple-65B-Preview-GGUF"),
+        )
+        self.assertEqual(ripple_steps[0].mkdir, Path("/tmp/test-home/Models/gguf"))
+
+        # Multi-shard + MTP sidecar HF download
+        qwen4_steps = catalog.extract_download_steps(
+            cat.models["qwen4-35b-a3b-q8-spec-mtp"], env=env, path_lookup=have_hf
+        )
+        self.assertEqual(len(qwen4_steps), 1)
+        self.assertIn("mtp-Qwen4-35B-A3B-Q8_0.gguf", qwen4_steps[0].argv)
+        self.assertEqual(
+            qwen4_steps[0].mkdir, Path("/tmp/test-home/Models/gguf/Qwen4-35B-A3B-Q8_0")
+        )
+
+        # Two-step speculative pair (target + draft)
+        gemma_spec_steps = catalog.extract_download_steps(
+            cat.models["gemma-4-26b-spec"], env=env, path_lookup=have_hf
+        )
+        self.assertEqual(len(gemma_spec_steps), 2)
+        self.assertIn("unsloth/gemma-4-E2B-it-GGUF", gemma_spec_steps[1].argv)
+
+        # Fallback to uvx when hf is not on PATH
+        uvx_steps = catalog.extract_download_steps(
+            cat.models["ripple-fast"],
+            env=env,
+            path_lookup=lambda cmd: "/bin/uvx" if cmd == "uvx" else None,
+        )
+        self.assertEqual(
+            uvx_steps[0].argv[:5],
+            ("/bin/uvx", "--from", "huggingface_hub", "hf", "download"),
+        )
+
+        # Ollama pull step
+        ollama_steps = catalog.extract_download_steps(
+            cat.models["gemma-3-1b"], env=env, path_lookup=have_hf
+        )
+        self.assertEqual(len(ollama_steps), 1)
+        self.assertEqual(ollama_steps[0].argv, ("/bin/ollama", "pull", "gemma3:1b"))
+        self.assertEqual(
+            ollama_steps[0].env_overrides.get("OLLAMA_MODELS"),
+            "/tmp/test-home/.ollama/models",
+        )
+
+        # Manual LM Studio entry yields no automated steps
+        self.assertEqual(
+            catalog.extract_download_steps(
+                cat.models["glm-5.3-flash-studio"], env=env, path_lookup=have_hf
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

@@ -10,7 +10,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Timer
 
-from backend_process import MAX_JSON, Cancellation, Cancelled, StartupError, Worker
+from backend_process import (
+    MAX_JSON,
+    Cancellation,
+    Cancelled,
+    StartupError,
+    StderrTail,
+    Worker,
+    format_startup_failure,
+)
 
 ENTRY = Path(__file__).with_name("mlx_worker.py").resolve()
 
@@ -78,10 +86,10 @@ class MLXBackend:
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, child, self.socket)
+            self.worker = Worker(name, child, self.socket, stderr=StderrTail(child.stderr))
             self.wait_ready(self.worker, cancel)
             return self.worker
         except Cancelled:
@@ -95,8 +103,13 @@ class MLXBackend:
             ValueError,
             RuntimeError,
         ) as exc:
+            detail = str(exc) if isinstance(exc, (StartupError, OSError)) else ""
+            if not detail and self.worker is not None:
+                detail = format_startup_failure(
+                    "mlx-lm", self.worker.process, self.worker.stderr
+                )
             self.stop()
-            raise StartupError from exc
+            raise StartupError(detail) from exc
 
     @staticmethod
     def wait_ready(worker: Worker, cancel: Cancellation) -> None:
@@ -154,4 +167,6 @@ class MLXBackend:
             except (FileNotFoundError, ConnectionRefusedError):
                 # Before the socket listens, no request has reached the worker.
                 cancel.event.wait(min(remaining, 0.05))
-        raise StartupError
+        raise StartupError(
+            format_startup_failure("mlx-lm", worker.process, worker.stderr)
+        )

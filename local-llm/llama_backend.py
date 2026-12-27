@@ -15,8 +15,10 @@ from backend_process import (
     Cancellation,
     Cancelled,
     StartupError,
+    StderrTail,
     Worker,
     available_port,
+    format_startup_failure,
 )
 
 
@@ -26,6 +28,8 @@ SPEC_TYPES = frozenset(
         "draft-eagle3",
         "draft-mtp",
         "draft-dflash",
+        "draft-dflash2",
+        "draft-dspark",
         "ngram-simple",
         "ngram-map-k",
         "ngram-map-k4v",
@@ -33,7 +37,9 @@ SPEC_TYPES = frozenset(
         "ngram-cache",
     }
 )
-DRAFT_REQUIRED_SPEC_TYPES = frozenset({"draft-simple", "draft-eagle3", "draft-dflash"})
+DRAFT_REQUIRED_SPEC_TYPES = frozenset(
+    {"draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dflash2"}
+)
 
 
 @dataclass(frozen=True)
@@ -109,10 +115,10 @@ class LlamaBackend:
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, process, port, key)
+            self.worker = Worker(name, process, port, key, StderrTail(process.stderr))
             self.wait_ready(self.worker, cancel)
             return self.worker
         except (Cancelled, StartupError, OSError, subprocess.SubprocessError) as exc:
@@ -120,7 +126,9 @@ class LlamaBackend:
             self.key_file.unlink(missing_ok=True)
             if isinstance(exc, Cancelled):
                 raise
-            raise StartupError from exc
+            if isinstance(exc, StartupError) and str(exc):
+                raise
+            raise StartupError(str(exc) if isinstance(exc, OSError) else "") from exc
 
     @staticmethod
     def wait_ready(worker: Worker, cancel: Cancellation) -> None:
@@ -153,4 +161,6 @@ class LlamaBackend:
             except (OSError, http.client.HTTPException, ValueError):
                 pass
             cancel.event.wait(0.2)
-        raise StartupError
+        raise StartupError(
+            format_startup_failure("llama-server", worker.process, worker.stderr)
+        )

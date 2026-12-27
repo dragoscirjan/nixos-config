@@ -17,6 +17,19 @@ let
   # with a SIGSEGV-style register dump) — drop it explicitly by name.
   dropByName = names: lib.filter (p: !(builtins.elem (p.pname or p.name or "") names));
 
+  # nixpkgs podman 6.2.1 pulls in krunkit -> libkrun-efi -> rutabaga_gfx -> gfxstream,
+  # which currently fails to compile on aarch64-darwin. We use Apple Virtualization
+  # (provider = "applehv" via vfkit + gvproxy), so omit krunkit on Darwin.
+  darwinPodman = pkgs.podman.override {
+    krunkit = { meta.platforms = [ ]; };
+  };
+
+  # gdscript-formatter 0.28.0 builds cleanly on Darwin, but its cli_tests.rs
+  # integration test fails in nixpkgs checkPhase with NotFound for the binary.
+  darwinGdscriptFormatter = pkgs.gdscript-formatter.overrideAttrs (_: {
+    doCheck = false;
+  });
+
   ideBasic = import ../templates/app/ide-basic.nix { inherit pkgs config; isHomeManager = true; };
   aiLlmBasic = import ../templates/app/ai-llm-basic.nix { inherit pkgs lib config; isHomeManager = true; };
   # Install Fish from this package list without enabling Home Manager's Fish
@@ -50,7 +63,18 @@ in
   # android-studio, gimp, krita, lunacy, celluloid, vlc, libreoffice,
   # wpsoffice, notion) without crashing on the packages bundled alongside
   # them (firefox, tmux, etc).
-  home.packages =
+  # Packages broken or uncached to build on aarch64-darwin in nixpkgs:
+  # - codeium: proprietary binary crashes during build/fixup on Apple Silicon.
+  # - blender: jolt-physics-5.6.0 requires macOS 15 Metal headers
+  #   (MTLPipelineOptionBindingInfo) against nixpkgs' apple-sdk-14.4.
+  #   Installed declaratively via modules/darwin/casks.nix instead.
+  # - wezterm: bundled cairo-sys-rs fails to compile under nixpkgs Clang 23
+  #   (-Wincompatible-pointer-types). Installed via modules/darwin/casks.nix instead.
+  # - godot: uncached C++ source build on Darwin; newer native Godot.app
+  #   installed declaratively via modules/darwin/casks.nix instead.
+  # - podman: replaced below by darwinPodman (omits broken krunkit/gfxstream dep).
+  # - gdscript-formatter: replaced below by darwinGdscriptFormatter (skips broken cli_tests.rs).
+  home.packages = dropByName [ "codeium" "blender" "wezterm" "godot" "podman" "gdscript-formatter" ] (
     (import ../common/git.nix { inherit pkgs; })
     ++ (availableHere (import ../common/common.nix { inherit pkgs; }))
     ++ (import ../common/fonts.nix { inherit pkgs; })
@@ -62,18 +86,21 @@ in
     ++ (availableHere (import ../templates/app/terminals-basic.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ (import ../templates/app/terminals.nix { inherit pkgs; isHomeManager = true; }).home.packages
     ++ ideBasic.home.packages
-    ++ (dropByName [ "codeium" ] (availableHere (import ../templates/app/ide.nix { inherit pkgs; isHomeManager = true; }).home.packages))
+    ++ (availableHere (import ../templates/app/ide.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ (availableHere (import ../templates/app/design.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ (availableHere (import ../templates/app/media.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ (availableHere (import ../templates/app/office.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ aiLlmBasic.home.packages
     ++ (import ../templates/app/ai-llm.nix { inherit pkgs; isHomeManager = true; }).home.packages
     ++ (import ../templates/app/virtualization.nix { inherit pkgs; isHomeManager = true; }).home.packages
-    # Native Apple Silicon Podman machine runtime helpers (applehv via vfkit + gvproxy).
-    ++ [
-      pkgs.gvproxy
-      pkgs.vfkit
-    ];
+  )
+  # Darwin-specific package overrides + native Apple Silicon Podman helpers.
+  ++ [
+    darwinPodman
+    darwinGdscriptFormatter
+    pkgs.gvproxy
+    pkgs.vfkit
+  ];
 
   # Configure Podman on macOS to locate its Nix-provided VM/network helpers
   # and use Apple Virtualization (applehv) + Nix podman-compose by default.

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,10 @@ DEFAULT_CATALOG = Path(__file__).with_name("models.yaml")
 VALID_BACKENDS = frozenset({"llama.cpp", "ollama", "lm-studio", "mlx-lm"})
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+SHARD_RE = re.compile(r"^(?P<prefix>.+)-(?P<index>\d{5})-of-(?P<total>\d{5})\.gguf$")
+HF_REPO_RE = re.compile(r"hf\s+download\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+HF_REV_RE = re.compile(r"--revision\s+([0-9a-f]{40})\b")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,17 @@ class PreflightResult:
     resolved_path: Path | None
     missing: tuple[str, ...]
     probed: bool = True
+    state: str = "missing"
+    local_revision: str | None = None
+    target_revision: str | None = None
+    update_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class DownloadStep:
+    argv: tuple[str, ...]
+    mkdir: Path | None = None
+    env_overrides: dict[str, str] = field(default_factory=dict)
 
 
 def _effective_env(env: Mapping[str, str] | None) -> dict[str, str]:
@@ -90,6 +107,7 @@ def _effective_env(env: Mapping[str, str] | None) -> dict[str, str]:
     home = merged.get("HOME") or str(Path.home())
     merged["HOME"] = home
     merged.setdefault("LLAMA_CACHE", str(Path(home) / "Models" / "gguf"))
+    merged.setdefault("LOCAL_LLM_LLAMA_SERVER", "llama-server")
     merged.setdefault("OLLAMA_MODELS", str(Path(home) / ".ollama" / "models"))
     merged.setdefault("LOCAL_LLM_MLX_DIR", str(Path(home) / "Models" / "mlx"))
     merged.setdefault(
@@ -370,17 +388,107 @@ def _read_optional_token(
     return expanded.read_text(encoding="ascii").strip() or None
 
 
+def extract_hf_source(prepare: str) -> tuple[str | None, str | None]:
+    """Extract the primary Hugging Face repo ID and pinned 40-char revision from prepare steps."""
+    repo_match = HF_REPO_RE.search(prepare)
+    rev_match = HF_REV_RE.search(prepare)
+    return (
+        repo_match.group(1) if repo_match else None,
+        rev_match.group(1) if rev_match else None,
+    )
+
+
+def read_local_hf_revision(artifact: Path) -> str | None:
+    """Read the downloaded commit SHA from HF Hub's local .cache/huggingface/download/*.metadata."""
+    target = artifact / "config.json" if artifact.is_dir() else artifact
+    candidates = [target.parent, *list(target.parents)[:3]]
+    seen: set[Path] = set()
+    for base in candidates:
+        if base in seen:
+            continue
+        seen.add(base)
+        cache_root = base / ".cache" / "huggingface" / "download"
+        if not cache_root.is_dir():
+            continue
+        try:
+            rel = target.relative_to(base)
+        except ValueError:
+            continue
+        meta_path = cache_root / f"{rel}.metadata"
+        if not meta_path.is_file():
+            continue
+        try:
+            first_line = meta_path.read_text(encoding="utf-8").splitlines()[0].strip()
+        except (OSError, IndexError, UnicodeError):
+            continue
+        if HEX40_RE.fullmatch(first_line):
+            return first_line
+    return None
+
+
+def fetch_upstream_revision(repo_id: str, *, timeout: float = 5.0) -> str | None:
+    """Query Hugging Face Hub API over HTTPS for the current HEAD commit SHA."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_id):
+        return None
+    connection = http.client.HTTPSConnection("huggingface.co", timeout=timeout)
+    try:
+        connection.request(
+            "GET",
+            f"/api/models/{repo_id}",
+            headers={"Accept": "application/json", "User-Agent": "local-llm-cli"},
+        )
+        with connection.getresponse() as response:
+            if response.status != 200:
+                return None
+            payload = json.loads(response.read(262144))
+            sha = payload.get("sha") if isinstance(payload, dict) else None
+            if isinstance(sha, str) and HEX40_RE.fullmatch(sha):
+                return sha
+    except (OSError, http.client.HTTPException, ValueError):
+        return None
+    finally:
+        connection.close()
+    return None
+
+
+def _check_gguf_shards(artifact: Path) -> tuple[bool, list[str]]:
+    """Verify single or split GGUF files; return (any_artifact_present, missing_items)."""
+    match = SHARD_RE.match(artifact.name)
+    if not match:
+        if artifact.is_file():
+            return True, []
+        return False, [f"GGUF artifact not found: {artifact}"]
+    prefix = match.group("prefix")
+    total = int(match.group("total"))
+    if total < 1 or total > 256:
+        if artifact.is_file():
+            return True, []
+        return False, [f"GGUF artifact not found: {artifact}"]
+    present = 0
+    missing: list[str] = []
+    for idx in range(1, total + 1):
+        shard = artifact.with_name(f"{prefix}-{idx:05d}-of-{total:05d}.gguf")
+        if shard.is_file():
+            present += 1
+        else:
+            missing.append(f"GGUF shard {idx}/{total} not found: {shard}")
+    return present > 0, missing
+
+
 def check_model_ready(
     entry: CatalogEntry,
     *,
     env: Mapping[str, str] | None = None,
     path_lookup: Callable[[str], str | None] = shutil.which,
     probe_lm_studio: bool = True,
+    check_updates: bool = False,
+    upstream_lookup: Callable[[str], str | None] | None = None,
 ) -> PreflightResult:
     """Check whether the backend executable and local model files/service are ready."""
     missing: list[str] = []
     resolved_exec: str | None = None
     resolved_path: Path | None = None
+    has_weights = False
 
     if entry.backend == "llama.cpp":
         if entry.executable is None or entry.artifact is None:
@@ -393,8 +501,8 @@ def check_model_ready(
                 f"Backend executable not found: {expand_template(entry.executable, env)}"
             )
         resolved_path = Path(expand_template(entry.artifact, env))
-        if not resolved_path.is_file():
-            missing.append(f"GGUF artifact not found: {resolved_path}")
+        has_weights, shard_missing = _check_gguf_shards(resolved_path)
+        missing.extend(shard_missing)
         if entry.speculative and entry.speculative.draft_artifact:
             draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
             if not draft_path.is_file():
@@ -425,6 +533,7 @@ def check_model_ready(
                     context_size=entry.context_size,
                 )
             )
+            has_weights = True
         except ModelUnavailable:
             missing.append(
                 f"Local Ollama model '{entry.model}' not found in store: {resolved_path}"
@@ -441,7 +550,9 @@ def check_model_ready(
                 f"MLX-LM Python executable not found: {expand_template(entry.executable, env)}"
             )
         resolved_path = Path(expand_template(entry.artifact, env))
-        if not resolved_path.is_dir() or not (resolved_path / "config.json").is_file():
+        if resolved_path.is_dir() and (resolved_path / "config.json").is_file():
+            has_weights = True
+        else:
             missing.append(
                 f"Local MLX checkpoint directory (with config.json) not found: {resolved_path}"
             )
@@ -476,6 +587,8 @@ def check_model_ready(
                     missing.append(
                         f"LM Studio model '{entry.model}' is not installed on 127.0.0.1:{entry.server_port}"
                     )
+                else:
+                    has_weights = True
             except LMStudioError:
                 missing.append(
                     f"LM Studio native v1 API is not reachable on 127.0.0.1:{entry.server_port}"
@@ -484,13 +597,157 @@ def check_model_ready(
     probed = True
     if entry.backend == "lm-studio" and not probe_lm_studio:
         probed = False
+
+    local_rev = (
+        read_local_hf_revision(resolved_path)
+        if resolved_path is not None and has_weights
+        else None
+    )
+    repo_id, pinned_rev = extract_hf_source(entry.prepare)
+    target_rev = pinned_rev
+    update_reason: str | None = None
+
+    if not probed:
+        state = "attached"
+        ready = False
+    elif missing:
+        state = "partial" if has_weights else "missing"
+        ready = False
+    else:
+        ready = True
+        if local_rev and pinned_rev and local_rev != pinned_rev:
+            state = "update"
+            update_reason = f"Local revision {local_rev[:8]} differs from configured {pinned_rev[:8]}"
+        else:
+            state = "ready"
+            if check_updates and repo_id:
+                lookup = upstream_lookup or fetch_upstream_revision
+                upstream_rev = lookup(repo_id)
+                baseline = local_rev or pinned_rev
+                if upstream_rev and baseline and upstream_rev != baseline:
+                    state = "update"
+                    target_rev = upstream_rev
+                    update_reason = (
+                        f"Upstream revision {upstream_rev[:8]} available "
+                        f"(local {baseline[:8]})"
+                    )
+
     return PreflightResult(
-        ready=probed and not missing,
+        ready=ready,
         resolved_executable=resolved_exec,
         resolved_path=resolved_path,
         missing=tuple(missing),
         probed=probed,
+        state=state,
+        local_revision=local_rev,
+        target_revision=target_rev,
+        update_reason=update_reason,
     )
+
+
+def render_prepare_text(
+    entry: CatalogEntry,
+    *,
+    env: Mapping[str, str] | None = None,
+    path_lookup: Callable[[str], str | None] = shutil.which,
+) -> str:
+    """Expand path templates and rewrite `hf download` to `uvx` when `hf` is not on PATH."""
+    rendered = expand_template(entry.prepare.strip(), env)
+    if "hf download " in rendered and path_lookup("hf") is None:
+        if path_lookup("uvx") is not None:
+            rendered = rendered.replace(
+                "hf download ", "uvx --from huggingface_hub hf download "
+            )
+        else:
+            rendered += (
+                "\n\nNote: `hf` is not on PATH yet. Apply your Nix config "
+                "(`./rebuild-darwin.sh` / `./rebuild-nixos.sh`) or install "
+                "`huggingface_hub` / `uv`."
+            )
+    return rendered
+
+
+def _logical_prepare_lines(text: str) -> list[str]:
+    """Join backslash-continued shell lines into single logical command strings."""
+    logical: list[str] = []
+    buf: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if buf:
+                logical.append(" ".join(buf))
+                buf = []
+            continue
+        if stripped.endswith("\\"):
+            buf.append(stripped[:-1].strip())
+        else:
+            buf.append(stripped)
+            logical.append(" ".join(buf))
+            buf = []
+    if buf:
+        logical.append(" ".join(buf))
+    return logical
+
+
+def extract_download_steps(
+    entry: CatalogEntry,
+    *,
+    env: Mapping[str, str] | None = None,
+    path_lookup: Callable[[str], str | None] = shutil.which,
+) -> list[DownloadStep]:
+    """Build safe argument-array download steps for a catalog entry (never shell=True)."""
+    if entry.backend == "ollama":
+        if not entry.model or not entry.model_store:
+            return []
+        ollama_bin = resolve_executable(
+            entry.executable or "ollama", env=env, path_lookup=path_lookup
+        )
+        if ollama_bin is None:
+            raise ValueError(
+                "Cannot download Ollama model: `ollama` executable not found on PATH."
+            )
+        store = str(Path(expand_template(entry.model_store, env)).expanduser())
+        return [
+            DownloadStep(
+                argv=(ollama_bin, "pull", entry.model),
+                mkdir=Path(store),
+                env_overrides={"OLLAMA_MODELS": store},
+            )
+        ]
+
+    if entry.backend == "lm-studio":
+        return []
+
+    expanded = expand_template(entry.prepare, env)
+    steps: list[DownloadStep] = []
+    hf_prefix: tuple[str, ...] | None = None
+    for line in _logical_prepare_lines(expanded):
+        if not line.startswith("hf download "):
+            continue
+        tokens = shlex.split(line)
+        if len(tokens) < 3 or tokens[0] != "hf" or tokens[1] != "download":
+            continue
+        if hf_prefix is None:
+            hf_bin = path_lookup("hf")
+            if hf_bin is not None:
+                hf_prefix = (hf_bin,)
+            else:
+                uvx_bin = path_lookup("uvx")
+                if uvx_bin is not None:
+                    hf_prefix = (uvx_bin, "--from", "huggingface_hub", "hf")
+                else:
+                    raise ValueError(
+                        "Neither `hf` nor `uvx` was found on PATH. "
+                        "Apply your Nix config (`./rebuild-darwin.sh` / `./rebuild-nixos.sh`) "
+                        "or install `huggingface_hub` / `uv`."
+                    )
+        local_dir: Path | None = None
+        for idx, token in enumerate(tokens):
+            if token == "--local-dir" and idx + 1 < len(tokens):
+                local_dir = Path(tokens[idx + 1]).expanduser()
+                break
+        steps.append(DownloadStep(argv=(*hf_prefix, *tokens[1:]), mkdir=local_dir))
+    return steps
 
 
 def format_prepare_help(
@@ -498,6 +755,7 @@ def format_prepare_help(
     status: PreflightResult,
     *,
     env: Mapping[str, str] | None = None,
+    path_lookup: Callable[[str], str | None] = shutil.which,
 ) -> str:
     """Format actionable preflight diagnostics and download/preparation steps."""
     lines = [
@@ -516,7 +774,7 @@ def format_prepare_help(
             "How to download and prepare this model:",
         ]
     )
-    expanded_prepare = expand_template(entry.prepare.strip(), env)
+    expanded_prepare = render_prepare_text(entry, env=env, path_lookup=path_lookup)
     for step_line in expanded_prepare.splitlines():
         lines.append(f"  {step_line}" if step_line else "")
     return "\n".join(lines) + "\n"
@@ -528,15 +786,26 @@ def to_server_config(
     env: Mapping[str, str] | None = None,
     path_lookup: Callable[[str], str | None] = shutil.which,
     model_names: Iterable[str] | None = None,
+    public_alias: str | None = None,
     port_override: int | None = None,
 ) -> dict[str, Any]:
     """Convert catalog entries into the concrete JSON config consumed by server.py."""
     names = list(catalog.models) if model_names is None else list(model_names)
+    if public_alias is not None:
+        if len(names) != 1:
+            raise ValueError("public_alias can only be used with a single model.")
+        if not NAME_RE.fullmatch(public_alias) or public_alias in {".", ".."}:
+            raise ValueError(f"Invalid public model alias: {public_alias!r}")
     resolved_models: dict[str, dict[str, Any]] = {}
     for name in names:
         if name not in catalog.models:
             raise ValueError(f"Unknown model alias: '{name}'.")
         entry = catalog.models[name]
+        exposed_name = public_alias if public_alias is not None else name
+        if entry.backend == "ollama" and not OLLAMA_ALIASES.fullmatch(exposed_name):
+            raise ValueError(
+                f"Public alias '{exposed_name}' for Ollama must match lowercase [a-z0-9][a-z0-9_-]*."
+            )
         if entry.backend == "llama.cpp":
             if not entry.executable or not entry.artifact or entry.context_size is None:
                 raise ValueError(f"llama.cpp model '{name}' is incomplete.")
@@ -566,7 +835,7 @@ def to_server_config(
                     )
                 if entry.speculative.draft_max_tokens is not None:
                     llama_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
-            resolved_models[name] = llama_profile
+            resolved_models[exposed_name] = llama_profile
         elif entry.backend == "ollama":
             if (
                 not entry.executable
@@ -582,7 +851,7 @@ def to_server_config(
                 raise ValueError(
                     f"Cannot resolve executable '{entry.executable}' for model '{name}'."
                 )
-            resolved_models[name] = {
+            resolved_models[exposed_name] = {
                 "backend": "ollama",
                 "executable": executable,
                 "modelStore": str(
@@ -608,7 +877,7 @@ def to_server_config(
                 profile["tokenFile"] = str(
                     Path(expand_template(entry.token_file, env)).expanduser()
                 )
-            resolved_models[name] = profile
+            resolved_models[exposed_name] = profile
         elif entry.backend == "mlx-lm":
             if not entry.executable or not entry.artifact:
                 raise ValueError(f"MLX-LM model '{name}' is incomplete.")
@@ -635,7 +904,7 @@ def to_server_config(
                     )
                 if entry.speculative.draft_max_tokens is not None:
                     mlx_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
-            resolved_models[name] = mlx_profile
+            resolved_models[exposed_name] = mlx_profile
 
     return {
         "port": catalog.port if port_override is None else port_override,

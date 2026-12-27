@@ -239,6 +239,34 @@ def detect_compose_command(
     return None
 
 
+def check_compose_ready(
+    compose_cmd: Sequence[str],
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    probe: Callable[[list[str]], bool] = _probe_command,
+) -> tuple[bool, str]:
+    """Verify the underlying Podman machine or Docker daemon is reachable."""
+    binary = Path(compose_cmd[0]).name.lower()
+    if binary.startswith("podman"):
+        podman_bin = compose_cmd[0] if binary == "podman" else which("podman")
+        if podman_bin and probe([podman_bin, "info"]):
+            return True, ""
+        return (
+            False,
+            "Podman is installed, but its machine/socket is not running.\n"
+            "On macOS, run:\n"
+            "  podman machine init   # first time only (requires ./rebuild-darwin.sh for vfkit & gvproxy)\n"
+            "  podman machine start",
+        )
+    docker_bin = compose_cmd[0] if binary == "docker" else which("docker")
+    if docker_bin and probe([docker_bin, "info"]):
+        return True, ""
+    return (
+        False,
+        "Docker Compose is installed, but the Docker daemon is not running.",
+    )
+
+
 def compose_up(compose_cmd: Sequence[str], files: LibreChatFiles) -> None:
     subprocess.run(
         [

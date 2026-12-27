@@ -18,4 +18,12 @@
   # "zen-browser" — that's a former/aliased token).
   "google-chrome"
   "zen"
+
+  # Blender 5.3.1 fails to compile in nixpkgs on aarch64-darwin (jolt-physics
+  # needs macOS 15 Metal headers vs apple-sdk-14.4); install native app via cask.
+  "blender"
+  # WezTerm fails to compile in nixpkgs on aarch64-darwin (cairo-sys-rs vs Clang 23).
+  "wezterm"
+  # Godot is uncached to compile on aarch64-darwin in nixpkgs; use native Godot.app.
+  "godot"
 ]

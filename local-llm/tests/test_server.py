@@ -685,9 +685,10 @@ class ServerTests(unittest.TestCase):
         self.serve({"broken": 2048, "ripple-fast": 2048})
         with self.chat("broken") as response:
             self.assertEqual(response.status, 503)
-            self.assertEqual(
-                json.load(response)["error"]["code"], "backend_start_failed"
-            )
+            error = json.load(response)["error"]
+            self.assertEqual(error["code"], "backend_start_failed")
+            self.assertIn("code 17", error["message"])
+            self.assertIn("unknown model architecture: 'ricursive'", error["message"])
         self.assertEqual(self.events(), ["start:broken"])
         with self.chat("ripple-fast") as response:
             self.assertEqual(response.status, 200)

@@ -146,6 +146,25 @@ class LibreChatGeneratorTests(unittest.TestCase):
             )
         )
 
+    def test_check_compose_ready_reports_stopped_podman_machine_clearly(self) -> None:
+        import librechat
+
+        ok, msg = librechat.check_compose_ready(
+            ["/usr/bin/podman-compose"],
+            which=lambda name: "/usr/bin/podman" if name == "podman" else None,
+            probe=lambda _: False,
+        )
+        self.assertFalse(ok)
+        self.assertIn("podman machine start", msg)
+
+        ok_ready, msg_ready = librechat.check_compose_ready(
+            ["/usr/bin/podman", "compose"],
+            which=lambda name: "/usr/bin/podman" if name == "podman" else None,
+            probe=lambda cmd: cmd == ["/usr/bin/podman", "info"],
+        )
+        self.assertTrue(ok_ready)
+        self.assertEqual(msg_ready, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,7 @@ let
     koboldcpp
     llama-cpp
     ollama
+    python3Packages.huggingface-hub
     (lib.lowPrio whisper-cpp)
   ]
   # AMD GPU extras: ROCm runtime + OpenCL (clr = Common Language Runtime)

@@ -1,16 +1,20 @@
 # Local LLMs: one interface, several native engines
 
-**Current goal:** one OpenAI-compatible server, a single YAML model catalog ([models.yaml](models.yaml)), a unified CLI (`local-llm/cli.py` / `nix run .#local-llm`), and **LibreChat** as the browser chat UI. Start with [Run the Local LLM server](run-server.md), [Use LibreChat](librechat-guide.md), and the [server scope](server-scope.md).
+**Current goal:** one OpenAI-compatible server, a single YAML model catalog ([models.yaml](models.yaml)) with speculative decoding under a **110 GB VRAM budget**, a unified CLI (`local-llm/cli.py` / `nix run .#local-llm`), and **LibreChat** (Podman-first) as the browser chat UI. Start with:
 
-Quick start from the repository root:
+- **[Run, configure, and download models](run-server.md):** start/stop commands, `models.yaml` configuration, speculative decoding pairs, and downloading/adding new models.
+- **[Use LibreChat with Podman](librechat-guide.md):** Podman setup on macOS/Linux and launching the LibreChat web interface.
+- **[Server scope](server-scope.md):** product boundaries and release checklist.
+
+Quick start from the repository root (using `mise`, backed by `./local-llm.sh` — or `nix run .#local-llm -- ...`):
 
 ```sh
-python3.13 local-llm/cli.py list
-python3.13 local-llm/cli.py info ripple-fast
-python3.13 local-llm/cli.py start ripple-fast --with-librechat
+mise run llm:list
+mise run llm:info -- ripple-fast
+mise run llm:start -- gemma-3-1b --with-librechat
 ```
 
-If a selected model is not yet downloaded or prepared locally, `start` prints the exact download and preparation instructions for that model before attempting to launch any backend. The T01, qualification, and research material below records earlier decisions and evidence. It does not set current release requirements.
+If a selected model (or its secondary speculative draft model) is not yet downloaded or prepared locally, `start` prints the exact download and preparation instructions for that model before attempting to launch any backend. The T01, qualification, and research material below records earlier decisions and evidence. It does not set current release requirements.
 
 **Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** The research itself installed no software or weights and applied no system configuration. Later owner-approved implementation and Linux test evidence are recorded in the qualification guide below.
 
