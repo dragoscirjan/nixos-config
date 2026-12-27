@@ -68,7 +68,26 @@ in
     ++ (availableHere (import ../templates/app/office.nix { inherit pkgs; isHomeManager = true; }).home.packages)
     ++ aiLlmBasic.home.packages
     ++ (import ../templates/app/ai-llm.nix { inherit pkgs; isHomeManager = true; }).home.packages
-    ++ (import ../templates/app/virtualization.nix { inherit pkgs; isHomeManager = true; }).home.packages;
+    ++ (import ../templates/app/virtualization.nix { inherit pkgs; isHomeManager = true; }).home.packages
+    # Native Apple Silicon Podman machine runtime helpers (applehv via vfkit + gvproxy).
+    ++ [
+      pkgs.gvproxy
+      pkgs.vfkit
+    ];
+
+  # Configure Podman on macOS to locate its Nix-provided VM/network helpers
+  # and use Apple Virtualization (applehv) + Nix podman-compose by default.
+  xdg.configFile."containers/containers.conf".text = ''
+    [engine]
+    helper_binaries_dir = [
+      "${pkgs.gvproxy}/bin",
+      "${pkgs.vfkit}/bin",
+    ]
+    compose_providers = ["${pkgs.podman-compose}/bin/podman-compose"]
+
+    [machine]
+    provider = "applehv"
+  '';
 
   # ollama etc. model storage: use the user-writable per-machine path
   # (see modules/templates/app/ai-llm-basic.nix), not the NixOS-service
