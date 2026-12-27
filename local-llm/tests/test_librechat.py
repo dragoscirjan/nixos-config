@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class LibreChatGeneratorTests(unittest.TestCase):
+    def test_renders_valid_librechat_yaml_with_selected_model_first_and_single_slot_guards(
+        self,
+    ) -> None:
+        import librechat
+        import yaml_io
+
+        rendered = librechat.render_librechat_yaml(
+            ["ripple-fast", "glm-5.3-flash-gguf", "gemma-3-1b"],
+            base_url="http://host.docker.internal:8080/v1",
+            selected_model="gemma-3-1b",
+        )
+        parsed = yaml_io.loads(rendered)
+        custom = parsed["endpoints"]["custom"]
+        self.assertEqual(len(custom), 1)
+        endpoint = custom[0]
+        self.assertEqual(endpoint["name"], "Local LLM")
+        self.assertEqual(endpoint["baseURL"], "http://host.docker.internal:8080/v1")
+        self.assertEqual(endpoint["apiKey"], "${LOCAL_LLM_API_KEY}")
+        # Selected model comes first so LibreChat defaults straight to it.
+        self.assertEqual(
+            endpoint["models"]["default"],
+            ["gemma-3-1b", "ripple-fast", "glm-5.3-flash-gguf"],
+        )
+        self.assertIs(endpoint["models"]["fetch"], True)
+        # Single-slot local server protection: disable background title/summary calls.
+        self.assertIs(endpoint["titleConvo"], False)
+        self.assertIs(endpoint["summarize"], False)
+
+    def test_renders_loopback_bound_compose_yaml_without_hardcoded_secrets(
+        self,
+    ) -> None:
+        import librechat
+        import yaml_io
+
+        rendered = librechat.render_compose_yaml(
+            librechat_port=3080,
+            librechat_yaml_path=Path("/tmp/state/librechat.yaml"),
+            env_file_path=Path("/tmp/state/.env"),
+        )
+        parsed = yaml_io.loads(rendered)
+        api = parsed["services"]["librechat"]
+        self.assertEqual(api["ports"], ["127.0.0.1:3080:3080"])
+        self.assertIn("host.docker.internal:host-gateway", api["extra_hosts"])
+        self.assertIn("mongodb", parsed["services"])
+        self.assertNotIn("JWT_SECRET", rendered)
+        self.assertNotIn("CREDS_KEY", rendered)
+
+    def test_prepare_state_dir_writes_private_env_and_preserves_existing_secrets(
+        self,
+    ) -> None:
+        import librechat
+
+        state_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "librechat"
+        first = librechat.prepare_runtime_files(
+            state_dir=state_dir,
+            models=["ripple-fast"],
+            api_port=8080,
+            librechat_port=3080,
+            selected_model="ripple-fast",
+        )
+        self.assertTrue(first.librechat_yaml.is_file())
+        self.assertTrue(first.compose_yaml.is_file())
+        self.assertTrue(first.env_file.is_file())
+        mode = stat.S_IMODE(os.stat(first.env_file).st_mode)
+        self.assertEqual(mode & 0o077, 0)
+        first_env = first.env_file.read_text(encoding="utf-8")
+        self.assertIn("ENDPOINTS=custom", first_env)
+        self.assertIn("CREDS_KEY=", first_env)
+        self.assertIn("CREDS_IV=", first_env)
+        self.assertIn("JWT_SECRET=", first_env)
+        self.assertIn("JWT_REFRESH_SECRET=", first_env)
+
+        # Re-running updates YAML/compose while keeping persisted encryption/JWT secrets intact.
+        second = librechat.prepare_runtime_files(
+            state_dir=state_dir,
+            models=["ripple-fast", "gemma-3-1b"],
+            api_port=8081,
+            librechat_port=3081,
+            selected_model="gemma-3-1b",
+        )
+        self.assertEqual(second.env_file.read_text(encoding="utf-8"), first_env)
+        self.assertIn("8081", second.librechat_yaml.read_text(encoding="utf-8"))
+        self.assertIn(
+            "127.0.0.1:3081:3080", second.compose_yaml.read_text(encoding="utf-8")
+        )
+
+    def test_detect_compose_command_supports_docker_and_podman(self) -> None:
+        import librechat
+
+        self.assertEqual(
+            librechat.detect_compose_command(
+                which=lambda name: "/usr/bin/docker" if name == "docker" else None,
+                probe=lambda cmd: cmd == ["/usr/bin/docker", "compose", "version"],
+            ),
+            ["/usr/bin/docker", "compose"],
+        )
+        self.assertEqual(
+            librechat.detect_compose_command(
+                which=lambda name: "/usr/bin/podman" if name == "podman" else None,
+                probe=lambda cmd: cmd == ["/usr/bin/podman", "compose", "version"],
+            ),
+            ["/usr/bin/podman", "compose"],
+        )
+        self.assertIsNone(
+            librechat.detect_compose_command(
+                which=lambda _: None, probe=lambda _: False
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

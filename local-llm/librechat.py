@@ -1,0 +1,250 @@
+"""LibreChat configuration and Docker/Podman Compose runtime helpers."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml_io
+
+LIBRECHAT_SCHEMA_VERSION = "1.3.20"
+DEFAULT_LIBRECHAT_IMAGE = "registry.librechat.ai/librechat-ai/librechat:latest"
+DEFAULT_MONGO_IMAGE = "mongo:8"
+CONTAINER_BRIDGE_HOSTS = ("host.docker.internal", "host.containers.internal")
+COMPOSE_PROJECT = "local-llm-librechat"
+
+
+@dataclass(frozen=True)
+class LibreChatFiles:
+    state_dir: Path
+    librechat_yaml: Path
+    compose_yaml: Path
+    env_file: Path
+    url: str
+
+
+def render_librechat_yaml(
+    models: Sequence[str],
+    *,
+    base_url: str,
+    selected_model: str | None = None,
+    api_key: str = "${LOCAL_LLM_API_KEY}",
+) -> str:
+    """Render librechat.yaml pointing exclusively at the Local LLM server."""
+    if not models:
+        raise ValueError("LibreChat requires at least one configured model.")
+    ordered: list[str] = []
+    if selected_model is not None and selected_model in models:
+        ordered.append(selected_model)
+    for name in models:
+        if name not in ordered:
+            ordered.append(name)
+
+    config = {
+        "version": LIBRECHAT_SCHEMA_VERSION,
+        "cache": True,
+        "endpoints": {
+            "custom": [
+                {
+                    "name": "Local LLM",
+                    "apiKey": api_key,
+                    "baseURL": base_url,
+                    "models": {
+                        "default": ordered,
+                        "fetch": True,
+                    },
+                    # Our Local LLM server runs one model operation at a time.
+                    # Disable background title/summary calls so they do not
+                    # collide with active replies (503 server_busy).
+                    "titleConvo": False,
+                    "summarize": False,
+                    "modelDisplayLabel": "Local LLM",
+                    "dropParams": ["user", "stream_options"],
+                }
+            ]
+        },
+    }
+    return yaml_io.dumps(config)
+
+
+def render_compose_yaml(
+    *,
+    librechat_port: int,
+    librechat_yaml_path: Path,
+    env_file_path: Path,
+    image: str = DEFAULT_LIBRECHAT_IMAGE,
+    mongo_image: str = DEFAULT_MONGO_IMAGE,
+) -> str:
+    """Render a loopback-only Docker/Podman Compose stack for LibreChat + MongoDB."""
+    if not 1 <= librechat_port <= 65535:
+        raise ValueError("LibreChat port must be between 1 and 65535.")
+    compose = {
+        "services": {
+            "librechat": {
+                "image": image,
+                "depends_on": ["mongodb"],
+                "ports": [f"127.0.0.1:{librechat_port}:3080"],
+                "env_file": [str(env_file_path)],
+                "extra_hosts": ["host.docker.internal:host-gateway"],
+                "volumes": [
+                    f"{librechat_yaml_path}:/app/librechat.yaml:ro",
+                    "librechat-images:/app/client/public/images",
+                    "librechat-uploads:/app/uploads",
+                    "librechat-logs:/app/api/logs",
+                ],
+                "restart": "unless-stopped",
+            },
+            "mongodb": {
+                "image": mongo_image,
+                "command": ["mongod", "--noauth"],
+                "volumes": ["librechat-mongodb:/data/db"],
+                "restart": "unless-stopped",
+            },
+        },
+        "volumes": {
+            "librechat-images": {},
+            "librechat-uploads": {},
+            "librechat-logs": {},
+            "librechat-mongodb": {},
+        },
+    }
+    return yaml_io.dumps(compose)
+
+
+def _create_private_env(path: Path) -> None:
+    content = "\n".join(
+        [
+            "# Local LibreChat runtime configuration (private, outside Git).",
+            "HOST=0.0.0.0",
+            "PORT=3080",
+            "MONGO_URI=mongodb://mongodb:27017/LibreChat",
+            "CONFIG_PATH=/app/librechat.yaml",
+            "ENDPOINTS=custom",
+            "SEARCH=false",
+            "ALLOW_EMAIL_LOGIN=true",
+            "ALLOW_REGISTRATION=true",
+            "ALLOW_SOCIAL_LOGIN=false",
+            "LOCAL_LLM_API_KEY=local",
+            f"CREDS_KEY={secrets.token_hex(32)}",
+            f"CREDS_IV={secrets.token_hex(16)}",
+            f"JWT_SECRET={secrets.token_hex(32)}",
+            f"JWT_REFRESH_SECRET={secrets.token_hex(32)}",
+            "",
+        ]
+    )
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def prepare_runtime_files(
+    *,
+    state_dir: Path,
+    models: Sequence[str],
+    api_port: int,
+    librechat_port: int,
+    selected_model: str | None = None,
+    bridge_host: str = "host.docker.internal",
+) -> LibreChatFiles:
+    """Write librechat.yaml, compose.yaml, and persistent private .env into state_dir."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    resolved_dir = state_dir.resolve()
+    librechat_yaml = resolved_dir / "librechat.yaml"
+    compose_yaml = resolved_dir / "compose.yaml"
+    env_file = resolved_dir / ".env"
+
+    if not env_file.exists():
+        _create_private_env(env_file)
+
+    librechat_yaml.write_text(
+        render_librechat_yaml(
+            models,
+            base_url=f"http://{bridge_host}:{api_port}/v1",
+            selected_model=selected_model,
+        ),
+        encoding="utf-8",
+    )
+    compose_yaml.write_text(
+        render_compose_yaml(
+            librechat_port=librechat_port,
+            librechat_yaml_path=librechat_yaml,
+            env_file_path=env_file,
+        ),
+        encoding="utf-8",
+    )
+    return LibreChatFiles(
+        state_dir=resolved_dir,
+        librechat_yaml=librechat_yaml,
+        compose_yaml=compose_yaml,
+        env_file=env_file,
+        url=f"http://127.0.0.1:{librechat_port}",
+    )
+
+
+def _probe_command(args: list[str]) -> bool:
+    try:
+        result = subprocess.run(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def detect_compose_command(
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    probe: Callable[[list[str]], bool] = _probe_command,
+) -> list[str] | None:
+    """Detect an installed Docker or Podman Compose CLI."""
+    for binary in ("docker", "podman"):
+        resolved = which(binary)
+        if resolved and probe([resolved, "compose", "version"]):
+            return [resolved, "compose"]
+    standalone = which("podman-compose") or which("docker-compose")
+    if standalone and probe([standalone, "version"]):
+        return [standalone]
+    return None
+
+
+def compose_up(compose_cmd: Sequence[str], files: LibreChatFiles) -> None:
+    subprocess.run(
+        [
+            *compose_cmd,
+            "--project-name",
+            COMPOSE_PROJECT,
+            "-f",
+            str(files.compose_yaml),
+            "up",
+            "-d",
+        ],
+        check=True,
+    )
+
+
+def compose_down(compose_cmd: Sequence[str], files: LibreChatFiles) -> None:
+    subprocess.run(
+        [
+            *compose_cmd,
+            "--project-name",
+            COMPOSE_PROJECT,
+            "-f",
+            str(files.compose_yaml),
+            "down",
+        ],
+        check=False,
+    )

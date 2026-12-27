@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from lm_studio_fixture import MODEL_KEY, lm_studio_fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class CatalogTests(unittest.TestCase):
+    def test_loads_repository_models_yaml_with_all_discovered_models(self) -> None:
+        import catalog
+
+        loaded = catalog.load_catalog(catalog.DEFAULT_CATALOG)
+        self.assertEqual(loaded.port, 8080)
+        self.assertEqual(loaded.librechat_port, 3080)
+        expected_models = {
+            "ripple-fast",
+            "ripple-long",
+            "glm-5.3-flash-gguf",
+            "glm-5.3-flash-studio",
+            "mistral-small-4-gguf",
+            "mistral-small-4-mlx",
+            "gpt-oss-120b",
+            "gpt-oss-120b-mlx",
+            "mistral-medium-3.5-mlx",
+            "nemotron-3-5-super",
+            "llama-3.3-70b-mlx",
+            "qwen3-coder-next",
+            "gemma-3-1b",
+            "gemma-4-26b",
+        }
+        self.assertTrue(expected_models.issubset(set(loaded.models)))
+        self.assertTrue(loaded.models["qwen3-coder-next"].opt_in_only)
+        self.assertFalse(loaded.models["ripple-fast"].opt_in_only)
+        for name, entry in loaded.models.items():
+            self.assertTrue(entry.description.strip(), f"{name} missing description")
+            self.assertTrue(entry.how_it_works.strip(), f"{name} missing how_it_works")
+            self.assertTrue(entry.prepare.strip(), f"{name} missing prepare text")
+            # Keep personal absolute paths out of tracked reusable assets.
+            self.assertNotIn("/Users/", entry.prepare)
+            self.assertNotIn("/Users/", entry.artifact or "")
+
+    def test_preflight_detects_missing_llama_artifact_and_formats_prepare_help(
+        self,
+    ) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        entry = catalog.CatalogEntry(
+            name="ripple-fast",
+            backend="llama.cpp",
+            description="Ripple 65B dense baseline.",
+            how_it_works="Managed llama-server loopback process with one slot.",
+            prepare="hf download AtomicChat/Ripple-65B-Preview-GGUF Ripple-65B-Preview-Q4_K_M.gguf --local-dir $LLAMA_CACHE",
+            executable="llama-server",
+            artifact="$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf",
+            context_size=2048,
+        )
+        env = {"HOME": str(directory), "LLAMA_CACHE": str(directory / "gguf")}
+        status = catalog.check_model_ready(
+            entry,
+            env=env,
+            path_lookup=lambda cmd: str(fake_bin) if cmd == "llama-server" else None,
+        )
+        self.assertFalse(status.ready)
+        self.assertEqual(status.resolved_executable, str(fake_bin))
+        self.assertTrue(
+            any(
+                "artifact" in item.lower() or "gguf" in item.lower()
+                for item in status.missing
+            )
+        )
+
+        help_text = catalog.format_prepare_help(entry, status)
+        self.assertIn("ripple-fast", help_text)
+        self.assertIn("hf download AtomicChat/Ripple-65B-Preview-GGUF", help_text)
+        self.assertIn(
+            str(directory / "gguf" / "Ripple-65B-Preview-Q4_K_M.gguf"), help_text
+        )
+
+        # Once the artifact exists, preflight reports ready.
+        gguf = directory / "gguf" / "Ripple-65B-Preview-Q4_K_M.gguf"
+        gguf.parent.mkdir(parents=True)
+        gguf.write_bytes(b"GGUF")
+        ready = catalog.check_model_ready(
+            entry,
+            env=env,
+            path_lookup=lambda cmd: str(fake_bin) if cmd == "llama-server" else None,
+        )
+        self.assertTrue(ready.ready)
+        self.assertEqual(ready.missing, ())
+
+    def test_preflight_validates_ollama_local_manifest_and_mlx_directory(self) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "tool"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+
+        # Ollama store fixture
+        store = directory / "ollama-models"
+        (store / "blobs").mkdir(parents=True)
+        manifest = store / "manifests/registry.ollama.ai/library/gemma3/1b"
+        manifest.parent.mkdir(parents=True)
+
+        def add_blob(data: bytes, media_type: str) -> dict[str, object]:
+            digest = hashlib.sha256(data).hexdigest()
+            (store / "blobs" / f"sha256-{digest}").write_bytes(data)
+            return {
+                "digest": f"sha256:{digest}",
+                "mediaType": media_type,
+                "size": len(data),
+            }
+
+        manifest.write_text(
+            json.dumps(
+                {
+                    "config": add_blob(
+                        b"{}", "application/vnd.docker.container.image.v1+json"
+                    ),
+                    "layers": [add_blob(b"GGUF", "application/vnd.ollama.image.model")],
+                }
+            ),
+            encoding="utf-8",
+        )
+        ollama_entry = catalog.CatalogEntry(
+            name="gemma-3-1b",
+            backend="ollama",
+            description="Gemma 3 1B",
+            how_it_works="Managed isolated Ollama daemon.",
+            prepare="ollama pull gemma3:1b",
+            executable=str(fake_bin),
+            model_store=str(store),
+            model="gemma3:1b",
+            context_size=2048,
+        )
+        self.assertTrue(catalog.check_model_ready(ollama_entry, env={}).ready)
+
+        # MLX directory without config.json fails; with config.json passes.
+        mlx_dir = directory / "mlx-model"
+        mlx_dir.mkdir()
+        mlx_entry = catalog.CatalogEntry(
+            name="qwen3-coder-next",
+            backend="mlx-lm",
+            description="Qwen3 Coder Next",
+            how_it_works="Managed MLX-LM Unix worker.",
+            prepare="hf download mlx-community/Qwen3-Coder-Next-4bit --local-dir $HOME/Models/mlx/Qwen3-Coder-Next-4bit",
+            executable=str(fake_bin),
+            artifact=str(mlx_dir),
+            opt_in_only=True,
+        )
+        self.assertFalse(catalog.check_model_ready(mlx_entry, env={}).ready)
+        (mlx_dir / "config.json").write_text("{}", encoding="utf-8")
+        self.assertTrue(catalog.check_model_ready(mlx_entry, env={}).ready)
+
+    def test_preflight_probes_attached_lm_studio_inventory(self) -> None:
+        import catalog
+
+        port = self.enterContext(lm_studio_fixture())
+        entry = catalog.CatalogEntry(
+            name="studio",
+            backend="lm-studio",
+            description="LM Studio model",
+            how_it_works="Attaches to LM Studio native v1 REST API.",
+            prepare="Download the model in LM Studio and start the API server.",
+            server_port=port,
+            model=MODEL_KEY,
+            context_size=2048,
+        )
+        self.assertTrue(catalog.check_model_ready(entry, env={}).ready)
+
+        missing_entry = catalog.CatalogEntry(
+            name="studio-missing",
+            backend="lm-studio",
+            description="Missing LM Studio model",
+            how_it_works="Attaches to LM Studio.",
+            prepare="Download missing model.",
+            server_port=port,
+            model="not/installed",
+            context_size=2048,
+        )
+        status = catalog.check_model_ready(missing_entry, env={})
+        self.assertFalse(status.ready)
+        self.assertTrue(any("not/installed" in item for item in status.missing))
+
+        unprobed = catalog.check_model_ready(entry, env={}, probe_lm_studio=False)
+        self.assertFalse(unprobed.ready)
+        self.assertFalse(unprobed.probed)
+
+    def test_to_server_config_produces_valid_server_profiles(self) -> None:
+        import catalog
+        import server
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        entry = catalog.CatalogEntry(
+            name="ripple-fast",
+            backend="llama.cpp",
+            description="Ripple",
+            how_it_works="llama.cpp",
+            prepare="download it",
+            executable="llama-server",
+            artifact="$LLAMA_CACHE/Ripple.gguf",
+            context_size=2048,
+        )
+        cat = catalog.Catalog(
+            port=8080, librechat_port=3080, models={"ripple-fast": entry}
+        )
+        config_dict = catalog.to_server_config(
+            cat,
+            env={"HOME": str(directory), "LLAMA_CACHE": str(directory / "gguf")},
+            path_lookup=lambda cmd: str(fake_bin) if cmd == "llama-server" else None,
+            model_names=["ripple-fast"],
+        )
+        cfg_file = directory / "runtime.json"
+        cfg_file.write_text(json.dumps(config_dict), encoding="utf-8")
+        port, profiles = server.read_config(cfg_file)
+        self.assertEqual(port, 8080)
+        self.assertIn("ripple-fast", profiles)
+
+    def test_models_yaml_enforces_110gb_vram_budget_with_speculative_pairs(
+        self,
+    ) -> None:
+        import catalog
+
+        loaded = catalog.load_catalog(catalog.DEFAULT_CATALOG)
+        self.assertEqual(loaded.max_vram_gb, 110.0)
+        expected_spec = {
+            "ripple-spec-ngram",
+            "glm-5.3-flash-spec-ngram",
+            "mistral-small-4-spec-ngram",
+            "llama-3.3-70b-mlx-spec",
+            "llama-3.3-70b-gguf-spec",
+            "gemma-4-26b-spec",
+            "qwen2.5-72b-mlx-spec",
+            "qwen3-coder-30b-a3b-spec",
+        }
+        self.assertTrue(expected_spec.issubset(set(loaded.models)))
+        for name, entry in loaded.models.items():
+            self.assertLessEqual(
+                entry.total_vram_gb,
+                loaded.max_vram_gb,
+                f"{name} exceeds 110 GB VRAM budget ({entry.total_vram_gb} GB)",
+            )
+        self.assertIsNotNone(loaded.models["llama-3.3-70b-mlx-spec"].speculative)
+        self.assertTrue(loaded.models["qwen2.5-72b-mlx-spec"].opt_in_only)
+        self.assertTrue(loaded.models["qwen3-coder-30b-a3b-spec"].opt_in_only)
+
+    def test_catalog_rejects_pair_exceeding_vram_budget(self) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        over_budget = directory / "over.yaml"
+        over_budget.write_text(
+            """
+port: 8080
+maxVramGb: 110
+models:
+  too-big:
+    backend: llama.cpp
+    executable: llama-server
+    artifact: "$LLAMA_CACHE/target.gguf"
+    contextSize: 4096
+    vram_gb: 102.0
+    description: "Too large with draft"
+    how_it_works: "Test"
+    prepare: "Download"
+    speculative:
+      specType: draft-simple
+      draftArtifact: "$LLAMA_CACHE/draft.gguf"
+      draftVramGb: 12.0
+      draftMaxTokens: 4
+""",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "110"):
+            catalog.load_catalog(over_budget)
+
+    def test_preflight_requires_secondary_draft_model_and_emits_server_spec_fields(
+        self,
+    ) -> None:
+        import catalog
+        import llama_backend
+        import server
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        target = directory / "Llama-3.3-70B.gguf"
+        target.write_bytes(b"GGUF")
+        draft = directory / "Llama-3.2-1B-Q8_0.gguf"
+
+        spec = catalog.SpeculativeConfig(
+            spec_type="draft-simple",
+            draft_artifact=str(draft),
+            draft_vram_gb=2.0,
+            draft_max_tokens=5,
+            secondary_model="Llama-3.2-1B-Instruct-Q8_0.gguf",
+        )
+        entry = catalog.CatalogEntry(
+            name="llama-spec",
+            backend="llama.cpp",
+            description="Llama 3.3 70B + 3.2 1B draft",
+            how_it_works="Speculative decoding",
+            prepare="Download target and draft",
+            vram_gb=48.0,
+            executable=str(fake_bin),
+            artifact=str(target),
+            context_size=4096,
+            speculative=spec,
+        )
+        missing_draft = catalog.check_model_ready(entry, env={})
+        self.assertFalse(missing_draft.ready)
+        self.assertTrue(any("draft" in item.lower() for item in missing_draft.missing))
+
+        draft.write_bytes(b"DRAFT")
+        ready = catalog.check_model_ready(entry, env={})
+        self.assertTrue(ready.ready)
+
+        cat = catalog.Catalog(
+            port=8080,
+            librechat_port=3080,
+            max_vram_gb=110.0,
+            models={"llama-spec": entry},
+        )
+        cfg = catalog.to_server_config(cat, env={}, model_names=["llama-spec"])
+        cfg_file = directory / "runtime.json"
+        cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+        _, profiles = server.read_config(cfg_file)
+        profile = profiles["llama-spec"]
+        self.assertIsInstance(profile, llama_backend.Profile)
+        assert isinstance(profile, llama_backend.Profile)
+        self.assertEqual(profile.spec_type, "draft-simple")
+        self.assertEqual(profile.draft_artifact, str(draft))
+        self.assertEqual(profile.draft_max_tokens, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,8 +1,16 @@
 # Local LLMs: one interface, several native engines
 
-**Current goal:** build one OpenAI-compatible server that starts and stops backends and loads named model configurations. Start with the [server scope and release checklist](server-scope.md), [initiative #15](https://github.com/dragoscirjan/nixos-config/issues/15), and the [Ripple MVP in #21](https://github.com/dragoscirjan/nixos-config/issues/21). The server is not an agent harness and does not require the old guard or immutable-runtime qualification.
+**Current goal:** one OpenAI-compatible server, a single YAML model catalog ([models.yaml](models.yaml)), a unified CLI (`local-llm/cli.py` / `nix run .#local-llm`), and **LibreChat** as the browser chat UI. Start with [Run the Local LLM server](run-server.md), [Use LibreChat](librechat-guide.md), and the [server scope](server-scope.md).
 
-To serve Ripple or an installed Ollama model at one address, follow [Run the Local LLM server](run-server.md). The T01, qualification, and research material below records earlier decisions and evidence. It does not set current release requirements.
+Quick start from the repository root:
+
+```sh
+python3.13 local-llm/cli.py list
+python3.13 local-llm/cli.py info ripple-fast
+python3.13 local-llm/cli.py start ripple-fast --with-librechat
+```
+
+If a selected model is not yet downloaded or prepared locally, `start` prints the exact download and preparation instructions for that model before attempting to launch any backend. The T01, qualification, and research material below records earlier decisions and evidence. It does not set current release requirements.
 
 **Research reviewed 20 November 2026; T01 contract approved 29 November 2026.** The research itself installed no software or weights and applied no system configuration. Later owner-approved implementation and Linux test evidence are recorded in the qualification guide below.
 

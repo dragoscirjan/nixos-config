@@ -1,8 +1,37 @@
 # Run the Local LLM server
 
-Use one loopback URL to list and select configured models from a standard OpenAI client. The server supports llama.cpp ([#21](https://github.com/dragoscirjan/nixos-config/issues/21)), Ollama ([#23](https://github.com/dragoscirjan/nixos-config/issues/23)), an attached LM Studio server ([#22](https://github.com/dragoscirjan/nixos-config/issues/22)), and an experimental MLX-LM worker ([#42](https://github.com/dragoscirjan/nixos-config/issues/42)). It does not install backends, download weights, or need Nix packaging or the old guard.
+Use one loopback URL to list and select configured models from a standard OpenAI client or **LibreChat**. The server supports llama.cpp ([#21](https://github.com/dragoscirjan/nixos-config/issues/21)), Ollama ([#23](https://github.com/dragoscirjan/nixos-config/issues/23)), an attached LM Studio server ([#22](https://github.com/dragoscirjan/nixos-config/issues/22)), and an experimental MLX-LM worker ([#42](https://github.com/dragoscirjan/nixos-config/issues/42)). It does not install backends or download weights automatically.
 
-## Start the server and send a request
+## Recommended: unified CLI, `models.yaml`, and LibreChat
+
+All discovered models and their preparation instructions live in [models.yaml](models.yaml). Run the unified CLI directly with Python 3.13 (no third-party packages required) or via the Nix flake package (`nix run .#local-llm -- ...`):
+
+```sh
+# 1. List all configured models, how each works, and local readiness
+python3.13 local-llm/cli.py list
+
+# 2. Show detailed paths and download/preparation steps for a specific model
+python3.13 local-llm/cli.py info ripple-fast
+
+# 3. Verify local prerequisites and start serving a model (API only)
+python3.13 local-llm/cli.py start ripple-fast
+
+# 4. Start serving a model together with the LibreChat web interface
+python3.13 local-llm/cli.py start ripple-fast --with-librechat
+```
+
+If the chosen model's artifact, secondary speculative draft model, Ollama tag, MLX directory, or backend binary is missing locally, `start` prints the exact download and preparation text for that model (including any required draft model) and exits cleanly before starting the server. For LibreChat details (`librechat.yaml`, Docker/Podman Compose, private `.env` secrets, and single-slot settings), see [Use LibreChat with the Local LLM server](librechat-guide.md).
+
+### Speculative decoding (110 GB VRAM budget enforced)
+
+[models.yaml](models.yaml) enforces `maxVramGb: 110` so combined primary + secondary draft models + KV/runtime overhead stay inside 110 GB VRAM. Ready-to-prepare speculative aliases include:
+
+- **Tokenizer-matched draft pairs:** `llama-3.3-70b-mlx-spec` (Llama 3.3 70B + Llama 3.2 1B, ~46.5 GB), `llama-3.3-70b-gguf-spec` (~50 GB), `gemma-4-26b-spec` (Gemma 4 26B + Gemma 4 E2B, ~24.5 GB), plus explicit opt-in `qwen2.5-72b-mlx-spec` (Qwen2.5 72B + 1.5B, ~47.5 GB) and `qwen3-coder-30b-a3b-spec` (Qwen3-Coder 30B + Qwen3 0.6B, ~22.5 GB).
+- **Zero-extra-VRAM n-gram lookup (`--spec-type ngram-mod`):** `ripple-spec-ngram` (~43 GB), `mistral-small-4-spec-ngram` (~73 GB), and `glm-5.3-flash-spec-ngram` (~106.5 GB, avoiding an external draft that would exceed 110 GB VRAM).
+
+Inspect any entry with `python3.13 local-llm/cli.py info <alias>` to see both primary and secondary download commands.
+
+## Low-level server (`server.py`) and JSON examples
 
 1. Use Python 3.13; the server needs no third-party Python packages. For Ripple, use an existing `llama-server` executable and Ripple GGUF. Copy [the Ripple example](ripple.example.json) to a file outside the repository and replace the placeholder paths with absolute paths. Keep `contextSize` at `2048` to match the tested profile. The server runs one llama.cpp slot with no draft model. To configure a different backend, follow the [Ollama steps](#add-an-installed-ollama-model), [LM Studio steps](#attach-to-lm-studio-or-llmster), or [MLX-LM steps](#add-a-local-mlx-lm-model).
 2. From the repository root, set `CONFIG` to your config file and start the server:
@@ -29,7 +58,7 @@ Use one loopback URL to list and select configured models from a standard OpenAI
        print()
    ```
 
-   `GET /v1/models` lists configured names, not loaded models. The first chat request can take longer because it waits up to three minutes for the backend and model. Send a JSON body with `Content-Length` of at most 1 MiB. A model operation has a ten-minute deadline, including startup. This MVP supports text messages with `system`, `user`, and `assistant` roles and the `stream`, `max_tokens`, `temperature`, and `top_p` options. Other options, such as tools and multimodal input, are rejected.
+   `GET /v1/models` lists configured names, not loaded models. The first chat request can take longer because it waits up to three minutes for the backend and model. Send a JSON body with `Content-Length` of at most 1 MiB. A model operation has a ten-minute deadline, including startup. The server supports text messages (string or text-only content arrays) with `system`, `developer`, `user`, and `assistant` roles and standard OpenAI options (`stream`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `frequency_penalty`, `presence_penalty`, `seed`, `n=1`, `user`, and `stream_options`). Other options, such as tools, audio, and multimodal image input, are rejected.
 
 ## Stop or restart the backend without changing the URL
 
@@ -44,7 +73,7 @@ python3.13 local-llm/server.py start "$CONTROL_SOCKET" ripple
 
 Add a second entry under `models` to give the same weights another name with a different context size. Selecting it stops the previous configuration and starts the requested one. The server handles one model operation at a time; a conflicting start, stop, or chat returns `503 server_busy`. Wait for the active request or close its client connection before retrying. An unknown model returns `404 model_not_found`, and a failed launch or readiness timeout returns `503 backend_start_failed`. Neither falls back to another model. A disconnect closes the upstream HTTP request without replay; this does not prove that the engine stopped computing.
 
-The raw inference API listens only on IPv4 loopback and does not authenticate clients. Do not proxy it directly to the network. For a temporary authenticated HTTPS endpoint on a private LAN and a loopback-only browser chat, see the [LAN demo](demo/README.md). Operator commands use a separate Unix socket in the server's private temporary directory. If the socket path is too long, set `TMPDIR` to a shorter temporary directory you trust. Graceful shutdown stops the owned child; forced termination, crash recovery, and GPU memory measurement are outside this MVP.
+The raw inference API listens only on IPv4 loopback and does not authenticate clients. Do not proxy it directly to the network. For the **LibreChat** web interface, see [Use LibreChat with the Local LLM server](librechat-guide.md). For a temporary authenticated HTTPS endpoint on a private LAN, see the [LAN demo](demo/README.md). Operator commands use a separate Unix socket in the server's private temporary directory. If the socket path is too long, set `TMPDIR` to a shorter temporary directory you trust. Graceful shutdown stops the owned child; forced termination, crash recovery, and GPU memory measurement are outside this MVP.
 
 ## Add an installed Ollama model
 
@@ -82,7 +111,7 @@ If `stop` reports an unconfirmed unload, keep LM Studio running and retry `stop`
 Run the deterministic tests without installed backends or model weights:
 
 ```sh
-python3.13 -B -m unittest discover -s local-llm/tests -p test_server.py
+python3.13 -B -m unittest discover -s local-llm/tests -p 'test_*.py'
 ```
 
 **Observed on Darwin ARM64:** The Python 3.13.13 server ran llama.cpp `b12597` with `Ripple-65B-Preview-Q4_K_M.gguf`. The external test client was the official OpenAI Node SDK 7.59.0. Both SHA-256 values matched the [PR #41 runtime and artifact record](lifecycle.md#approved-managed-ripple-smoke-on-darwin-arm64). This run used target-only mode, one slot, a 2,048-token context, and at most 96 output tokens per request.
