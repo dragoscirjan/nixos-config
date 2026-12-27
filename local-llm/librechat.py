@@ -90,7 +90,10 @@ def render_compose_yaml(
                 "depends_on": ["mongodb"],
                 "ports": [f"127.0.0.1:{librechat_port}:3080"],
                 "env_file": [str(env_file_path)],
-                "extra_hosts": ["host.docker.internal:host-gateway"],
+                "extra_hosts": [
+                    "host.containers.internal:host-gateway",
+                    "host.docker.internal:host-gateway",
+                ],
                 "volumes": [
                     f"{librechat_yaml_path}:/app/librechat.yaml:ro",
                     "librechat-images:/app/client/public/images",
@@ -153,7 +156,7 @@ def prepare_runtime_files(
     api_port: int,
     librechat_port: int,
     selected_model: str | None = None,
-    bridge_host: str = "host.docker.internal",
+    bridge_host: str = "host.containers.internal",
 ) -> LibreChatFiles:
     """Write librechat.yaml, compose.yaml, and persistent private .env into state_dir."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -205,19 +208,34 @@ def _probe_command(args: list[str]) -> bool:
         return False
 
 
+def default_bridge_host(compose_cmd: Sequence[str] | None) -> str:
+    """Choose the default container-to-host hostname for Podman or Docker."""
+    if not compose_cmd:
+        return "host.containers.internal"
+    binary = Path(compose_cmd[0]).name.lower()
+    if binary.startswith("docker"):
+        return "host.docker.internal"
+    return "host.containers.internal"
+
+
 def detect_compose_command(
     *,
     which: Callable[[str], str | None] = shutil.which,
     probe: Callable[[list[str]], bool] = _probe_command,
 ) -> list[str] | None:
-    """Detect an installed Docker or Podman Compose CLI."""
-    for binary in ("docker", "podman"):
-        resolved = which(binary)
-        if resolved and probe([resolved, "compose", "version"]):
-            return [resolved, "compose"]
-    standalone = which("podman-compose") or which("docker-compose")
-    if standalone and probe([standalone, "version"]):
-        return [standalone]
+    """Detect an installed Compose CLI, preferring Podman over Docker."""
+    podman = which("podman")
+    if podman and probe([podman, "compose", "version"]):
+        return [podman, "compose"]
+    podman_compose = which("podman-compose")
+    if podman_compose and probe([podman_compose, "--version"]):
+        return [podman_compose]
+    docker = which("docker")
+    if docker and probe([docker, "compose", "version"]):
+        return [docker, "compose"]
+    docker_compose = which("docker-compose")
+    if docker_compose and probe([docker_compose, "version"]):
+        return [docker_compose]
     return None
 
 

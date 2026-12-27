@@ -351,13 +351,18 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     if args.librechat_port is None
                     else args.librechat_port
                 )
+                bridge_host = (
+                    args.bridge_host
+                    if args.bridge_host is not None
+                    else librechat.default_bridge_host(compose_cmd)
+                )
                 lc_files = librechat.prepare_runtime_files(
                     state_dir=args.state_dir,
                     models=selected_names,
                     api_port=actual_port,
                     librechat_port=lc_port,
                     selected_model=args.model,
-                    bridge_host=args.bridge_host,
+                    bridge_host=bridge_host,
                 )
                 librechat.compose_up(compose_cmd, lc_files)
                 lc_started = True
@@ -474,8 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start_cmd.add_argument(
         "--bridge-host",
-        default="host.docker.internal",
-        help="Container-to-host hostname for LibreChat (default: host.docker.internal)",
+        default=None,
+        help="Container-to-host hostname for LibreChat (auto: host.containers.internal for Podman, host.docker.internal for Docker)",
     )
     start_cmd.add_argument(
         "--all-models",
@@ -518,8 +523,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     render_cmd.add_argument(
         "--bridge-host",
-        default="host.docker.internal",
-        help="Container-to-host hostname",
+        default="host.containers.internal",
+        help="Container-to-host hostname (default: host.containers.internal for Podman)",
     )
     render_cmd.add_argument(
         "--out-dir",

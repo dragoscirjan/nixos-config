@@ -55,6 +55,7 @@ class LibreChatGeneratorTests(unittest.TestCase):
         parsed = yaml_io.loads(rendered)
         api = parsed["services"]["librechat"]
         self.assertEqual(api["ports"], ["127.0.0.1:3080:3080"])
+        self.assertIn("host.containers.internal:host-gateway", api["extra_hosts"])
         self.assertIn("host.docker.internal:host-gateway", api["extra_hosts"])
         self.assertIn("mongodb", parsed["services"])
         self.assertNotIn("JWT_SECRET", rendered)
@@ -99,9 +100,27 @@ class LibreChatGeneratorTests(unittest.TestCase):
             "127.0.0.1:3081:3080", second.compose_yaml.read_text(encoding="utf-8")
         )
 
-    def test_detect_compose_command_supports_docker_and_podman(self) -> None:
+    def test_detect_compose_command_prefers_podman_over_docker(self) -> None:
         import librechat
 
+        self.assertEqual(
+            librechat.detect_compose_command(
+                which=lambda name: (
+                    f"/usr/bin/{name}" if name in {"docker", "podman"} else None
+                ),
+                probe=lambda cmd: cmd[-1] == "version",
+            ),
+            ["/usr/bin/podman", "compose"],
+        )
+        self.assertEqual(
+            librechat.detect_compose_command(
+                which=lambda name: (
+                    f"/usr/bin/{name}" if name in {"docker", "podman-compose"} else None
+                ),
+                probe=lambda cmd: cmd[-1] in {"version", "--version"},
+            ),
+            ["/usr/bin/podman-compose"],
+        )
         self.assertEqual(
             librechat.detect_compose_command(
                 which=lambda name: "/usr/bin/docker" if name == "docker" else None,
@@ -110,11 +129,16 @@ class LibreChatGeneratorTests(unittest.TestCase):
             ["/usr/bin/docker", "compose"],
         )
         self.assertEqual(
-            librechat.detect_compose_command(
-                which=lambda name: "/usr/bin/podman" if name == "podman" else None,
-                probe=lambda cmd: cmd == ["/usr/bin/podman", "compose", "version"],
-            ),
-            ["/usr/bin/podman", "compose"],
+            librechat.default_bridge_host(["/usr/bin/podman", "compose"]),
+            "host.containers.internal",
+        )
+        self.assertEqual(
+            librechat.default_bridge_host(["/usr/bin/podman-compose"]),
+            "host.containers.internal",
+        )
+        self.assertEqual(
+            librechat.default_bridge_host(["/usr/bin/docker", "compose"]),
+            "host.docker.internal",
         )
         self.assertIsNone(
             librechat.detect_compose_command(
