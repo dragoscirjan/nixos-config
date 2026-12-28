@@ -4,17 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
+import secrets
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -44,6 +47,125 @@ def _default_app_state_dir() -> Path:
 
 def _default_state_dir() -> Path:
     return _default_app_state_dir() / "librechat"
+
+
+def _default_api_key_file() -> Path:
+    return _default_app_state_dir() / "api-key"
+
+
+def _default_tls_dir() -> Path:
+    return _default_app_state_dir() / "tls"
+
+
+def _write_private_file(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    tmp_path = path.with_name(f".{path.name}.tmp.{secrets.token_hex(8)}")
+    fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_api_key(key_file: Path, *, rotate: bool = False) -> tuple[str, bool]:
+    """Return (api_key, created_or_rotated) for a persistent 0600 key file."""
+    resolved = key_file.expanduser()
+    if not rotate and resolved.is_file():
+        return server.read_ascii_token(str(resolved), label="API key file"), False
+    token = f"sk-local-{secrets.token_urlsafe(32)}"
+    _write_private_file(resolved, f"{token}\n")
+    return token, True
+
+
+def _format_san_entry(host: str) -> str:
+    cleaned = host.strip()
+    try:
+        ip = ipaddress.ip_address(cleaned)
+    except ValueError:
+        if not server.HOSTNAME_RE.fullmatch(cleaned):
+            raise _CliError(f"Invalid --tls-host value: {host!r}") from None
+        return f"DNS:{cleaned}"
+    return f"IP:{ip}"
+
+
+def _ensure_self_signed_tls(
+    tls_dir: Path, *, bind: str, extra_hosts: Sequence[str] = ()
+) -> tuple[Path, Path]:
+    """Ensure a persistent self-signed ECDSA P-256 cert/key pair with requested SANs."""
+    tls_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(tls_dir, 0o700)
+    cert_path = (tls_dir / "cert.pem").resolve()
+    key_path = (tls_dir / "key.pem").resolve()
+    sans_marker = tls_dir / "sans.txt"
+
+    entries = {"DNS:localhost", "IP:127.0.0.1"}
+    bind_ip = ipaddress.ip_address(bind)
+    if not bind_ip.is_unspecified:
+        entries.add(f"IP:{bind_ip}")
+    for host in extra_hosts:
+        entries.add(_format_san_entry(host))
+    san_csv = ",".join(sorted(entries))
+
+    if (
+        cert_path.is_file()
+        and key_path.is_file()
+        and sans_marker.is_file()
+        and sans_marker.read_text(encoding="utf-8").strip() == san_csv
+    ):
+        return cert_path, key_path
+
+    openssl_bin = shutil.which("openssl")
+    if openssl_bin is None:
+        raise _CliError(
+            "`openssl` is required on PATH to auto-generate self-signed TLS certificates "
+            "(or pass --tls-cert and --tls-key)."
+        )
+
+    tmp_key = tls_dir / f".key.pem.tmp.{secrets.token_hex(8)}"
+    tmp_cert = tls_dir / f".cert.pem.tmp.{secrets.token_hex(8)}"
+    try:
+        result = subprocess.run(
+            [
+                openssl_bin,
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                str(tmp_key),
+                "-out",
+                str(tmp_cert),
+                "-days",
+                "365",
+                "-subj",
+                "/CN=local-llm",
+                "-addext",
+                f"subjectAltName={san_csv}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise _CliError(f"Failed to generate self-signed TLS certificate: {detail}")
+        os.chmod(tmp_key, 0o600)
+        os.chmod(tmp_cert, 0o644)
+        os.replace(tmp_key, key_path)
+        os.replace(tmp_cert, cert_path)
+        sans_marker.write_text(f"{san_csv}\n", encoding="utf-8")
+    except Exception:
+        tmp_key.unlink(missing_ok=True)
+        tmp_cert.unlink(missing_ok=True)
+        raise
+    return cert_path, key_path
 
 
 def _read_last_model() -> str | None:
@@ -708,6 +830,9 @@ def _run_server_loop(
     lc_network: librechat.LibreChatNetwork | None,
     lc_port: int,
     state_dir: Path,
+    api_key: str | None = None,
+    api_key_file: Path | None = None,
+    tls_cert_path: Path | None = None,
 ) -> int:
     stopped = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -752,11 +877,27 @@ def _run_server_loop(
                     selected_model=active_public_model,
                     bridge_host=lc_network.bridge_host,
                     host_network=lc_network.host_network,
+                    api_key=api_key,
+                    tls_cert_path=tls_cert_path,
                 )
                 if stopped.is_set():
                     return 0
                 lc_started = True
                 librechat.compose_up(compose_cmd, lc_files)
+
+            if api_key is not None or tls_cert_path is not None:
+                print(f"API endpoint: {api_url}", file=sys.stderr)
+                if api_key is not None:
+                    print(f"API key:      {api_key}", file=sys.stderr)
+                if api_key_file is not None:
+                    print(f"API key file: {api_key_file}", file=sys.stderr)
+                if tls_cert_path is not None:
+                    print(
+                        f"TLS cert:     {tls_cert_path} "
+                        f"(for Pi/Node clients: NODE_EXTRA_CA_CERTS={tls_cert_path})",
+                        file=sys.stderr,
+                    )
+                sys.stderr.flush()
 
             print(
                 json.dumps(
@@ -766,6 +907,10 @@ def _run_server_loop(
                         "pid": backend_pid,
                         "api": api_url,
                         "controlSocket": control_socket,
+                        "authRequired": api_key is not None,
+                        "apiKeyFile": str(api_key_file) if api_key_file else None,
+                        "tls": tls_cert_path is not None,
+                        "tlsCert": str(tls_cert_path) if tls_cert_path else None,
                         "librechat": lc_files.url if lc_files else None,
                         "librechatDir": str(lc_files.state_dir) if lc_files else None,
                     }
@@ -809,6 +954,55 @@ def _run_server_loop(
             print(shutdown_stderr, file=sys.stderr)
         return shutdown_exit
     return 0
+
+
+def _resolve_start_security(
+    args: argparse.Namespace,
+    *,
+    lc_network: librechat.LibreChatNetwork | None,
+) -> tuple[str, str | None, Path | None, tuple[Path, Path] | None]:
+    if args.public and args.bind is not None:
+        raise _CliError("Use either --public or --bind, not both.")
+    bind = "0.0.0.0" if args.public else (args.bind or "127.0.0.1")
+    try:
+        bind_ip = ipaddress.ip_address(bind)
+    except ValueError as exc:
+        raise _CliError(f"Invalid --bind IP address: {bind!r}") from exc
+
+    needs_auth = (
+        not bind_ip.is_loopback
+        or args.require_auth
+        or args.api_key_file is not None
+        or args.rotate_key
+    )
+    api_key: str | None = None
+    api_key_file: Path | None = None
+    if needs_auth:
+        key_path = (
+            args.api_key_file.expanduser()
+            if args.api_key_file is not None
+            else _default_api_key_file()
+        )
+        api_key, _ = _ensure_api_key(key_path, rotate=args.rotate_key)
+        api_key_file = key_path.resolve()
+
+    if (args.tls_cert is None) != (args.tls_key is None):
+        raise _CliError("Provide both --tls-cert and --tls-key together.")
+    tls_pair: tuple[Path, Path] | None = None
+    if args.tls_cert is not None and args.tls_key is not None:
+        cert_path = args.tls_cert.expanduser().resolve()
+        key_path = args.tls_key.expanduser().resolve()
+        if not cert_path.is_file() or not key_path.is_file():
+            raise _CliError("Configured --tls-cert and --tls-key files must exist.")
+        tls_pair = (cert_path, key_path)
+    elif args.tls:
+        extra_hosts = list(args.tls_host or [])
+        if lc_network is not None:
+            extra_hosts.extend(lc_network.allowed_hosts)
+        tls_pair = _ensure_self_signed_tls(
+            _default_tls_dir(), bind=str(bind_ip), extra_hosts=extra_hosts
+        )
+    return str(bind_ip), api_key, api_key_file, tls_pair
 
 
 def _cmd_start(args: argparse.Namespace) -> int:
@@ -859,6 +1053,19 @@ def _cmd_start(args: argparse.Namespace) -> int:
         )
         server_config["allowedHosts"] = list(lc_network.allowed_hosts)
 
+    bind, api_key, api_key_file, tls_pair = _resolve_start_security(
+        args, lc_network=lc_network
+    )
+    if bind != "127.0.0.1":
+        server_config["bind"] = bind
+    if api_key_file is not None:
+        server_config["apiKeyFile"] = str(api_key_file)
+    if tls_pair is not None:
+        server_config["tls"] = {
+            "certFile": str(tls_pair[0]),
+            "keyFile": str(tls_pair[1]),
+        }
+
     lc_port = cat.librechat_port if args.librechat_port is None else args.librechat_port
     return _run_server_loop(
         server_config,
@@ -870,7 +1077,24 @@ def _cmd_start(args: argparse.Namespace) -> int:
         lc_network=lc_network,
         lc_port=lc_port,
         state_dir=args.state_dir,
+        api_key=api_key,
+        api_key_file=api_key_file,
+        tls_cert_path=tls_pair[0] if tls_pair is not None else None,
     )
+
+
+def _cmd_key(args: argparse.Namespace) -> int:
+    key_path = (
+        args.api_key_file.expanduser()
+        if args.api_key_file is not None
+        else _default_api_key_file()
+    )
+    token, changed = _ensure_api_key(key_path, rotate=args.rotate)
+    if changed:
+        verb = "Rotated" if args.rotate else "Created"
+        print(f"{verb} API key at {key_path.resolve()}", file=sys.stderr)
+    print(token)
+    return 0
 
 
 def _cmd_download(args: argparse.Namespace) -> int:
@@ -1071,7 +1295,56 @@ def build_parser() -> argparse.ArgumentParser:
     _add_color_arg(start_cmd, "Colorize interactive picker output (default: auto)")
     _add_config_arg(start_cmd)
     start_cmd.add_argument(
-        "--port", type=int, default=None, help="Override OpenAI API loopback port"
+        "--port", type=int, default=None, help="Override OpenAI API port"
+    )
+    start_cmd.add_argument(
+        "--bind",
+        default=None,
+        help="IP address to bind (default: 127.0.0.1; non-loopback enables mandatory Bearer API key auth)",
+    )
+    start_cmd.add_argument(
+        "--public",
+        action="store_true",
+        help="Bind 0.0.0.0 for VPN/LAN access with mandatory Bearer API key auth",
+    )
+    start_cmd.add_argument(
+        "--require-auth",
+        action="store_true",
+        help="Require Authorization: Bearer API key even on 127.0.0.1",
+    )
+    start_cmd.add_argument(
+        "--api-key-file",
+        type=Path,
+        default=None,
+        help="Path to the persistent 0600 shared API key file (default: $LOCAL_LLM_STATE_DIR/api-key)",
+    )
+    start_cmd.add_argument(
+        "--rotate-key",
+        action="store_true",
+        help="Generate and save a new shared API key before starting",
+    )
+    start_cmd.add_argument(
+        "--tls",
+        action="store_true",
+        help="Serve HTTPS using an auto-generated self-signed ECDSA certificate (or --tls-cert/--tls-key)",
+    )
+    start_cmd.add_argument(
+        "--tls-cert",
+        type=Path,
+        default=None,
+        help="Path to PEM TLS certificate file (requires --tls-key)",
+    )
+    start_cmd.add_argument(
+        "--tls-key",
+        type=Path,
+        default=None,
+        help="Path to PEM TLS private key file (requires --tls-cert)",
+    )
+    start_cmd.add_argument(
+        "--tls-host",
+        action="append",
+        default=None,
+        help="Additional IP or DNS SAN for auto-generated self-signed TLS certs (repeatable, e.g. VPN IP)",
     )
     start_cmd.add_argument(
         "--with-librechat",
@@ -1142,6 +1415,22 @@ def build_parser() -> argparse.ArgumentParser:
         "control_socket", help="Path to the running server's controlSocket"
     )
 
+    key_cmd = sub.add_parser(
+        "key",
+        help="Print (creating if absent) or rotate the shared client Bearer API key.",
+    )
+    key_cmd.add_argument(
+        "--rotate",
+        action="store_true",
+        help="Replace the saved API key with a freshly generated token",
+    )
+    key_cmd.add_argument(
+        "--api-key-file",
+        type=Path,
+        default=None,
+        help="Path to the 0600 API key file (default: $LOCAL_LLM_STATE_DIR/api-key)",
+    )
+
     lc_cmd = sub.add_parser("librechat", help="Manage LibreChat configuration files.")
     lc_sub = lc_cmd.add_subparsers(dest="librechat_command", required=True)
     render_cmd = lc_sub.add_parser(
@@ -1189,6 +1478,7 @@ def main(argv: list[str] | None = None) -> int:
         ("start", None): _cmd_start,
         ("download", None): _cmd_download,
         ("stop", None): _cmd_stop,
+        ("key", None): _cmd_key,
         ("librechat", "render"): _cmd_librechat_render,
     }
     handler = handlers.get((args.command, getattr(args, "librechat_command", None)))

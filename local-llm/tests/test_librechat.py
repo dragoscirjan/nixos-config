@@ -235,6 +235,54 @@ class LibreChatGeneratorTests(unittest.TestCase):
             set(librechat.CONTAINER_BRIDGE_HOSTS).issubset(custom.allowed_hosts)
         )
 
+    def test_prepare_runtime_files_syncs_api_key_and_optional_tls_cert(self) -> None:
+        import librechat
+        import yaml_io
+
+        state_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lc-auth"
+        cert_path = state_dir.parent / "cert.pem"
+        cert_path.write_text("DUMMY CERT", encoding="utf-8")
+
+        first = librechat.prepare_runtime_files(
+            state_dir=state_dir,
+            models=["local-llm"],
+            api_port=8080,
+            librechat_port=3080,
+            selected_model="local-llm",
+            api_key="sk-local-first-key",
+        )
+        first_env = first.env_file.read_text(encoding="utf-8")
+        self.assertIn("LOCAL_LLM_API_KEY=sk-local-first-key\n", first_env)
+        jwt_line = next(
+            line for line in first_env.splitlines() if line.startswith("JWT_SECRET=")
+        )
+
+        # Rotating the shared API key updates LOCAL_LLM_API_KEY while preserving JWT_SECRET.
+        second = librechat.prepare_runtime_files(
+            state_dir=state_dir,
+            models=["local-llm"],
+            api_port=8080,
+            librechat_port=3080,
+            selected_model="local-llm",
+            api_key="sk-local-rotated-key",
+            tls_cert_path=cert_path,
+        )
+        second_env = second.env_file.read_text(encoding="utf-8")
+        self.assertIn("LOCAL_LLM_API_KEY=sk-local-rotated-key\n", second_env)
+        self.assertNotIn("sk-local-first-key", second_env)
+        self.assertIn(jwt_line, second_env)
+
+        lc_yaml = yaml_io.loads(second.librechat_yaml.read_text(encoding="utf-8"))
+        self.assertTrue(
+            lc_yaml["endpoints"]["custom"][0]["baseURL"].startswith("https://")
+        )
+        compose = yaml_io.loads(second.compose_yaml.read_text(encoding="utf-8"))
+        svc = compose["services"]["librechat"]
+        self.assertIn(f"{cert_path.resolve()}:/app/local-llm-ca.pem:ro", svc["volumes"])
+        self.assertEqual(
+            svc["environment"]["NODE_EXTRA_CA_CERTS"], "/app/local-llm-ca.pem"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

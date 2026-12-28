@@ -126,6 +126,10 @@ run = "./local-llm.sh start"
 description = "Stop the active Local LLM backend via its control socket"
 run = "./local-llm.sh stop"
 
+[tasks."llm:key"]
+description = "Print (creating if absent) or rotate the shared Local LLM Bearer API key"
+run = "./local-llm.sh key"
+
 [tasks."llm:librechat"]
 description = "Manage LibreChat config files (e.g. render)"
 run = "./local-llm.sh librechat"

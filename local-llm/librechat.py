@@ -122,22 +122,28 @@ def render_compose_yaml(
     mongo_image: str = DEFAULT_MONGO_IMAGE,
     host_network: bool = False,
     mongo_host_port: int = DEFAULT_LINUX_MONGO_PORT,
+    tls_cert_path: Path | None = None,
 ) -> str:
     """Render a loopback-only Docker/Podman Compose stack for LibreChat + MongoDB."""
     if not 1 <= librechat_port <= 65535:
         raise ValueError("LibreChat port must be between 1 and 65535.")
     if not 1 <= mongo_host_port <= 65535:
         raise ValueError("MongoDB loopback port must be between 1 and 65535.")
+    librechat_volumes = [
+        f"{librechat_yaml_path}:/app/librechat.yaml:ro",
+        "librechat-images:/app/client/public/images",
+        "librechat-uploads:/app/uploads",
+        "librechat-logs:/app/api/logs",
+    ]
+    librechat_env: dict[str, str] = {}
+    if tls_cert_path is not None:
+        librechat_volumes.append(f"{tls_cert_path.resolve()}:/app/local-llm-ca.pem:ro")
+        librechat_env["NODE_EXTRA_CA_CERTS"] = "/app/local-llm-ca.pem"
     librechat_service: dict[str, Any] = {
         "image": image,
         "depends_on": ["mongodb"],
         "env_file": [str(env_file_path)],
-        "volumes": [
-            f"{librechat_yaml_path}:/app/librechat.yaml:ro",
-            "librechat-images:/app/client/public/images",
-            "librechat-uploads:/app/uploads",
-            "librechat-logs:/app/api/logs",
-        ],
+        "volumes": librechat_volumes,
         "restart": "unless-stopped",
     }
     mongodb_service: dict[str, Any] = {
@@ -151,11 +157,13 @@ def render_compose_yaml(
         # server bound strictly to 127.0.0.1. Host networking keeps both the
         # Local LLM API and LibreChat strictly loopback-bound.
         librechat_service["network_mode"] = "host"
-        librechat_service["environment"] = {
-            "HOST": "127.0.0.1",
-            "PORT": str(librechat_port),
-            "MONGO_URI": f"mongodb://127.0.0.1:{mongo_host_port}/LibreChat",
-        }
+        librechat_env.update(
+            {
+                "HOST": "127.0.0.1",
+                "PORT": str(librechat_port),
+                "MONGO_URI": f"mongodb://127.0.0.1:{mongo_host_port}/LibreChat",
+            }
+        )
         mongodb_service["ports"] = [f"127.0.0.1:{mongo_host_port}:27017"]
     else:
         librechat_service["ports"] = [f"127.0.0.1:{librechat_port}:3080"]
@@ -163,6 +171,8 @@ def render_compose_yaml(
             "host.containers.internal:host-gateway",
             "host.docker.internal:host-gateway",
         ]
+    if librechat_env:
+        librechat_service["environment"] = librechat_env
 
     compose = {
         "services": {
@@ -209,6 +219,31 @@ def _create_private_env(path: Path) -> None:
         raise
 
 
+def _sync_env_api_key(path: Path, api_key: str) -> None:
+    if "\n" in api_key or "\r" in api_key:
+        raise ValueError("API key must be a single line.")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        if line.startswith("LOCAL_LLM_API_KEY="):
+            updated.append(f"LOCAL_LLM_API_KEY={api_key}")
+            replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(f"LOCAL_LLM_API_KEY={api_key}")
+    tmp_path = path.with_name(f".env.tmp.{secrets.token_hex(8)}")
+    fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(updated) + "\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def prepare_runtime_files(
     *,
     state_dir: Path,
@@ -219,6 +254,8 @@ def prepare_runtime_files(
     bridge_host: str = "host.containers.internal",
     host_network: bool = False,
     mongo_host_port: int = DEFAULT_LINUX_MONGO_PORT,
+    api_key: str | None = None,
+    tls_cert_path: Path | None = None,
 ) -> LibreChatFiles:
     """Write librechat.yaml, compose.yaml, and persistent private .env into state_dir."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -230,12 +267,15 @@ def prepare_runtime_files(
 
     if not env_file.exists():
         _create_private_env(env_file)
+    if api_key is not None:
+        _sync_env_api_key(env_file, api_key)
 
     effective_host = "127.0.0.1" if host_network else bridge_host
+    scheme = "https" if tls_cert_path is not None else "http"
     librechat_yaml.write_text(
         render_librechat_yaml(
             models,
-            base_url=f"http://{effective_host}:{api_port}/v1",
+            base_url=f"{scheme}://{effective_host}:{api_port}/v1",
             selected_model=selected_model,
         ),
         encoding="utf-8",
@@ -247,6 +287,7 @@ def prepare_runtime_files(
             env_file_path=env_file,
             host_network=host_network,
             mongo_host_port=mongo_host_port,
+            tls_cert_path=tls_cert_path,
         ),
         encoding="utf-8",
     )

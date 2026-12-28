@@ -27,6 +27,13 @@ If the chosen model's artifact, secondary speculative draft model, Ollama tag, M
 
 For LibreChat details (`librechat.yaml`, Docker/Podman Compose, private `.env` secrets, and single-slot settings), see [Use LibreChat with the Local LLM server](librechat-guide.md).
 
+### Remote VPN access, Bearer API key, TLS, and tool calling
+
+- Pass `--bind <vpn-ip>` or `--public` (`0.0.0.0`) on `mise run llm:start` to expose `/v1/models` and `/v1/chat/completions` on your VPN interface. Non-loopback bindings always require `Authorization: Bearer <key>` (verified in constant time; missing/invalid keys return `401`).
+- The shared key is stored `0600` in `$LOCAL_LLM_STATE_DIR/api-key` (default `~/.local/state/local-llm/api-key`). View or rotate it with `mise run llm:key` / `mise run llm:key -- --rotate` (or `--rotate-key` / `--api-key-file` on `start`).
+- Add `--tls` (with optional repeatable `--tls-host <ip-or-dns>` SANs, or custom `--tls-cert` + `--tls-key`) to serve TLS 1.2+ HTTPS with an ECDSA P-256 self-signed certificate under `$LOCAL_LLM_STATE_DIR/tls/`.
+- `/v1/chat/completions` supports OpenAI function tool calling (`tools`, `tool_choice`, `parallel_tool_calls`, assistant `tool_calls`, and `role: "tool"`) for coding agents such as Pi while still enforcing single-slot (`503 server_busy`) execution.
+
 ### Speculative decoding (110 GB VRAM budget enforced)
 
 [models.yaml](models.yaml) enforces `maxVramGb: 110` so combined primary + secondary draft models + KV/runtime overhead stay inside 110 GB VRAM. Ready-to-prepare speculative aliases include:
