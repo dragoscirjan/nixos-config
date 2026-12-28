@@ -10,7 +10,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Timer
 
-from backend_process import MAX_JSON, Cancellation, Cancelled, StartupError, Worker
+from backend_process import (
+    MAX_JSON,
+    Cancellation,
+    Cancelled,
+    StartupError,
+    StderrTail,
+    Worker,
+    format_startup_failure,
+)
 
 ENTRY = Path(__file__).with_name("mlx_worker.py").resolve()
 
@@ -19,6 +27,8 @@ ENTRY = Path(__file__).with_name("mlx_worker.py").resolve()
 class MLXProfile:
     executable: str
     artifact: Path
+    draft_artifact: Path | None = None
+    draft_max_tokens: int | None = None
 
 
 class MLXBackend:
@@ -55,19 +65,31 @@ class MLXBackend:
             # MLX-LM uses the request model as a path and echoes it in the response.
             # Give it one local path whose spelling is exactly the public alias.
             (work / name).symlink_to(artifact, target_is_directory=True)
+            command = [profile.executable, "-B", str(ENTRY), str(self.socket), name]
+            if profile.draft_artifact is not None:
+                draft = profile.draft_artifact.resolve(strict=True)
+                if not (draft / "config.json").is_file():
+                    raise StartupError
+                command.extend(["--draft-model", str(draft)])
+                if profile.draft_max_tokens is not None:
+                    command.extend(
+                        ["--num-draft-tokens", str(profile.draft_max_tokens)]
+                    )
             cancel.check()
             env = os.environ | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
             env.pop("MLXLM_USE_MODELSCOPE", None)
             child = subprocess.Popen(
-                [profile.executable, "-B", str(ENTRY), str(self.socket), name],
+                command,
                 cwd=work,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, child, self.socket)
+            self.worker = Worker(
+                name, child, self.socket, stderr=StderrTail(child.stderr)
+            )
             self.wait_ready(self.worker, cancel)
             return self.worker
         except Cancelled:
@@ -81,8 +103,13 @@ class MLXBackend:
             ValueError,
             RuntimeError,
         ) as exc:
+            detail = str(exc) if isinstance(exc, (StartupError, OSError)) else ""
+            if not detail and self.worker is not None:
+                detail = format_startup_failure(
+                    "mlx-lm", self.worker.process, self.worker.stderr
+                )
             self.stop()
-            raise StartupError from exc
+            raise StartupError(detail) from exc
 
     @staticmethod
     def wait_ready(worker: Worker, cancel: Cancellation) -> None:
@@ -140,4 +167,6 @@ class MLXBackend:
             except (FileNotFoundError, ConnectionRefusedError):
                 # Before the socket listens, no request has reached the worker.
                 cancel.event.wait(min(remaining, 0.05))
-        raise StartupError
+        raise StartupError(
+            format_startup_failure("mlx-lm", worker.process, worker.stderr)
+        )

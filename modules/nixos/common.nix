@@ -20,18 +20,6 @@
     "openssl-1.1.1w"
   ];
 
-  nixpkgs.overlays = [
-    (final: prev: {
-      rustdesk = prev.rustdesk.overrideAttrs (oldAttrs: {
-        cargoDeps = oldAttrs.cargoDeps.overrideAttrs (oldCargoDepsAttrs: {
-          vendorStaging = oldCargoDepsAttrs.vendorStaging.overrideAttrs (oldVendorStagingAttrs: {
-            outputHash = "sha256-HAKcu4tuF6Og9jxYn8DWGQCc2Dr6taxXk5x8gFEzHJg=";
-          });
-        });
-      });
-    })
-  ];
-
   # ── nix-ld (run pre-built binaries: mise tools, npx, etc.) ───────────────
   programs.nix-ld.enable = true;
   programs.nix-ld.libraries = with pkgs; [

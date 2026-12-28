@@ -36,6 +36,10 @@ if isHomeManager then {
   # ── libvirt / QEMU ────────────────────────────────────────────────────────
   virtualisation.libvirtd.enable = true;
 
+  # During live activation, libvirt can start machined before NixOS restores
+  # its socket. Request both in one transaction so the socket starts first.
+  systemd.services.systemd-machined.wants = [ "systemd-machined.socket" ];
+
   # ── User groups ───────────────────────────────────────────────────────────
   users.users.dragosc.extraGroups = [ "docker" "libvirtd" ];
 }

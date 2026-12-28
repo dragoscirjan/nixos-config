@@ -67,7 +67,7 @@
       };
       elegantGrubThemeSource = inputs.elegant-grub2-themes.packages.${linuxSystem}.default;
       installSynergy = pkgs: pkgs.writeShellScriptBin "install-synergy" ''
-        export PATH="${pkgs.curl}/bin:${pkgs.coreutils}/bin:$PATH"
+        export PATH="${pkgs.lib.makeBinPath ([ pkgs.curl pkgs.coreutils ] ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.ostree)}:$PATH"
         exec ${pkgs.bash}/bin/bash ${./install-synergy.sh} ${nixpkgs.lib.escapeShellArg synergyVersion} "$@"
       '';
     in
@@ -184,10 +184,23 @@
         "${linuxSystem}" = {
           install-synergy = installSynergy linuxPkgs;
           llamactl-qualification = qualificationEnvironments.${linuxSystem}.launcher;
+          local-llm = linuxPkgs.callPackage ./packages/local-llm { };
         };
         "${darwinSystem}" = {
           install-synergy = installSynergy darwinPkgs;
           llamactl-qualification = qualificationEnvironments.${darwinSystem}.launcher;
+          local-llm = darwinPkgs.callPackage ./packages/local-llm { };
+        };
+      };
+
+      apps = {
+        "${linuxSystem}".local-llm = {
+          type = "app";
+          program = "${self.packages.${linuxSystem}.local-llm}/bin/local-llm";
+        };
+        "${darwinSystem}".local-llm = {
+          type = "app";
+          program = "${self.packages.${darwinSystem}.local-llm}/bin/local-llm";
         };
       };
 

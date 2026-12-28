@@ -15,8 +15,30 @@ from backend_process import (
     Cancellation,
     Cancelled,
     StartupError,
+    StderrTail,
     Worker,
     available_port,
+    format_startup_failure,
+)
+
+
+SPEC_TYPES = frozenset(
+    {
+        "draft-simple",
+        "draft-eagle3",
+        "draft-mtp",
+        "draft-dflash",
+        "draft-dflash2",
+        "draft-dspark",
+        "ngram-simple",
+        "ngram-map-k",
+        "ngram-map-k4v",
+        "ngram-mod",
+        "ngram-cache",
+    }
+)
+DRAFT_REQUIRED_SPEC_TYPES = frozenset(
+    {"draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dflash2"}
 )
 
 
@@ -25,6 +47,9 @@ class Profile:
     executable: str
     artifact: str
     context_size: int
+    spec_type: str | None = None
+    draft_artifact: str | None = None
+    draft_max_tokens: int | None = None
 
 
 class LlamaBackend:
@@ -57,25 +82,32 @@ class LlamaBackend:
                 os.open(self.key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
             ) as file:
                 file.write(key + "\n")
+            command = [
+                profile.executable,
+                "--host",
+                LOOPBACK,
+                "--port",
+                str(port),
+                "--model",
+                profile.artifact,
+                "--alias",
+                name,
+                "--ctx-size",
+                str(profile.context_size),
+                "--parallel",
+                "1",
+                "--api-key-file",
+                str(self.key_file),
+                "--no-webui",
+            ]
+            if profile.spec_type is not None:
+                command.extend(["--spec-type", profile.spec_type])
+            if profile.draft_artifact is not None:
+                command.extend(["--spec-draft-model", profile.draft_artifact])
+            if profile.draft_max_tokens is not None:
+                command.extend(["--spec-draft-n-max", str(profile.draft_max_tokens)])
             process = subprocess.Popen(
-                [
-                    profile.executable,
-                    "--host",
-                    LOOPBACK,
-                    "--port",
-                    str(port),
-                    "--model",
-                    profile.artifact,
-                    "--alias",
-                    name,
-                    "--ctx-size",
-                    str(profile.context_size),
-                    "--parallel",
-                    "1",
-                    "--api-key-file",
-                    str(self.key_file),
-                    "--no-webui",
-                ],
+                command,
                 env={
                     key: value
                     for key, value in os.environ.items()
@@ -83,10 +115,10 @@ class LlamaBackend:
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, process, port, key)
+            self.worker = Worker(name, process, port, key, StderrTail(process.stderr))
             self.wait_ready(self.worker, cancel)
             return self.worker
         except (Cancelled, StartupError, OSError, subprocess.SubprocessError) as exc:
@@ -94,7 +126,9 @@ class LlamaBackend:
             self.key_file.unlink(missing_ok=True)
             if isinstance(exc, Cancelled):
                 raise
-            raise StartupError from exc
+            if isinstance(exc, StartupError) and str(exc):
+                raise
+            raise StartupError(str(exc) if isinstance(exc, OSError) else "") from exc
 
     @staticmethod
     def wait_ready(worker: Worker, cancel: Cancellation) -> None:
@@ -127,4 +161,6 @@ class LlamaBackend:
             except (OSError, http.client.HTTPException, ValueError):
                 pass
             cancel.event.wait(0.2)
-        raise StartupError
+        raise StartupError(
+            format_startup_failure("llama-server", worker.process, worker.stderr)
+        )

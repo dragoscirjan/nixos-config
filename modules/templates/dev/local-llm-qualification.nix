@@ -27,7 +27,8 @@ let
   llamaCpp = lib.findFirst (package: lib.getName package == "llama-cpp")
     (throw "The basic AI template must provide llama-cpp")
     providerPackages;
-  python = if isDarwin then pkgs.python3.withPackages (ps: [ ps.mlx-lm ps.mlx-vlm ]) else pkgs.python3;
+  # mlx-vlm is currently marked broken upstream in nixpkgs; keep mlx-lm in the qualification shell.
+  python = if isDarwin then pkgs.python3.withPackages (ps: [ ps.mlx-lm ]) else pkgs.python3;
   clientTools = [ pkgs.curl pkgs.jq pkgs.git ];
   tools = clientTools ++ [ python ];
   mlxMetalBuildFlag =
@@ -77,7 +78,7 @@ let
     linuxGpuModels = if isLinux then import ../../../local-llm/linux-gpu-models.nix else { };
     mlxPackages = map
       (name: describe "python3Packages.${name}" pkgs.python3Packages.${name} isDarwin)
-      [ "mlx" "mlx-lm" "mlx-vlm" ];
+      [ "mlx" "mlx-lm" ];
     mlxAcceleration = {
       buildFlag = mlxMetalBuildFlag;
       metalBuild = if mlxMetalBuildFlag == "-DMLX_BUILD_METAL:BOOL=FALSE" then "disabled" else "unqualified";

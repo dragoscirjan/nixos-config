@@ -15,10 +15,17 @@
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "docs": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
+    "serve": "vitepress dev docs",
+    "arch:build": "vitepress build arch",
+    "arch:serve": "vitepress dev arch",
+    "arch:preview": "vitepress preview arch"
   },
   "devDependencies": {
-    "husky": "^9.1.7"
+    "husky": "^9.1.7",
+    "vitepress": "^1.6.4"
   },
   "dependencies": {
     "lint-staged": "^16.2.7"

@@ -81,3 +81,51 @@ run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-
 description = "Run VM unit tests without launching a VM"
 depends = ["check:env"]
 run = "uv --no-config run --locked --no-sync --offline --no-managed-python --no-python-downloads python -B -m unittest discover -s libvirt/tests"
+
+[tasks.docs]
+description = "Build the user and architecture VitePress sites"
+run = ["npm run docs", "npm run arch:build"]
+
+[tasks.architecture]
+description = "Build the architecture documentation site"
+run = "npm run arch:build"
+
+[tasks."docs:serve"]
+description = "Serve user documentation on port 5173"
+run = "npm run serve"
+
+[tasks."docs:preview"]
+description = "Preview the user documentation build"
+run = "npm run docs:preview"
+
+[tasks."arch:serve"]
+description = "Serve architecture documentation on port 5174"
+run = "npm run arch:serve"
+
+[tasks."arch:preview"]
+description = "Preview the architecture documentation build"
+run = "npm run arch:preview"
+
+[tasks."llm:list"]
+description = "List configured Local LLM models, VRAM budgets, and local status"
+run = "./local-llm.sh list"
+
+[tasks."llm:info"]
+description = "Show details and download/preparation steps for a Local LLM model"
+run = "./local-llm.sh info"
+
+[tasks."llm:download"]
+description = "Explicitly download a configured Local LLM model (interactive picker if model omitted)"
+run = "./local-llm.sh download"
+
+[tasks."llm:start"]
+description = "Start the Local LLM server (pick an installed model interactively or pass model name + optional --with-librechat)"
+run = "./local-llm.sh start"
+
+[tasks."llm:stop"]
+description = "Stop the active Local LLM backend via its control socket"
+run = "./local-llm.sh stop"
+
+[tasks."llm:librechat"]
+description = "Manage LibreChat config files (e.g. render)"
+run = "./local-llm.sh librechat"

@@ -1,0 +1,617 @@
+# Local LLM discovered model catalog (110 GB VRAM budget enforced)
+#
+# Paths use portable variables expanded at runtime:
+#   $LLAMA_CACHE            -> defaults to $HOME/Models/gguf
+#   $LOCAL_LLM_LLAMA_SERVER -> defaults to llama-server (override with a custom binary path)
+#   $OLLAMA_MODELS          -> defaults to $HOME/.ollama/models
+#   $LOCAL_LLM_MLX_DIR      -> defaults to $HOME/Models/mlx
+#   $LOCAL_LLM_MLX_PYTHON   -> defaults to $HOME/.local/share/local-llm/mlx-env/bin/python
+#
+# Every model and speculative target+draft pair is validated against `maxVramGb: 110`.
+# No model weights are downloaded automatically. Use `local-llm list` or
+# `local-llm info <model>` to inspect status, VRAM budget, and preparation steps.
+
+port: 8080
+librechatPort: 3080
+maxVramGb: 110
+
+models:
+  ripple-fast:
+    backend: llama.cpp
+    size_gb: "68.84 GB"
+    vram_gb: 74.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
+    contextSize: 2048
+    opt_in_only: false
+    description: "Ripple-65B-Preview (Q8_0) near-lossless dense coding and reasoning baseline with 2048 context (~74 GB <= 110 GB VRAM)."
+    how_it_works: "Launches an owned loopback llama-server process (single slot, no draft model) against the 2-shard Q8_0 GGUF."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
+           --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
+
+  ripple-long:
+    backend: llama.cpp
+    size_gb: "68.84 GB"
+    vram_gb: 77.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    description: "Ripple-65B-Preview (Q8_0) sharing the same near-lossless weights with an 8192-token context window (~77 GB <= 110 GB VRAM)."
+    how_it_works: "Reuses the same 2-shard Ripple Q8_0 GGUF in an owned llama-server process configured with --ctx-size 8192."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, shared with ripple-fast; pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
+           --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
+
+  ripple-spec-ngram:
+    backend: llama.cpp
+    size_gb: "68.84 GB (+0 GB n-gram lookup)"
+    vram_gb: 75.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    speculative:
+      specType: ngram-mod
+      draftVramGb: 0
+      secondaryModel: "Prompt n-gram lookup (zero extra VRAM)"
+    description: "Ripple-65B-Preview (Q8_0) with zero-extra-VRAM prompt n-gram speculative decoding for coding and refactoring (~75 GB <= 110 GB VRAM)."
+    how_it_works: "Passes --spec-type ngram-mod to llama-server so repeated code and context spans are drafted without loading a second model (~75 GB <= 110 GB VRAM)."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, shared with ripple-fast; no second draft download needed):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
+           --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
+
+  ripple-spec-dflash2:
+    backend: llama.cpp
+    size_gb: "73.14 GB (68.84 GB target + 4.30 GB DFlash2 draft)"
+    vram_gb: 75.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    speculative:
+      specType: draft-dflash2
+      draftArtifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-DFlash2-Q8_0.gguf"
+      draftVramGb: 5.5
+      secondaryModel: "Beinsezii/Ripple-65B-Preview-DFlash2-GGUF (Q8_0)"
+    description: "Ripple-65B-Preview (Q8_0) + official DFlash2 neural drafter via llama.cpp (~80.5 GB <= 110 GB VRAM)."
+    how_it_works: "Runs llama-server (v1.2.0+) with --spec-type draft-dflash2 and the 4.30 GB Ripple DFlash2 Q8_0 drafter for 2x-3x faster decode at lossless Q8_0 quality."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= v1.2.0 with `ricursive` + `draft-dflash2` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the 2-shard Ripple Q8_0 target GGUF (68.84 GB, shared with ripple-fast; pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
+           --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Download the Ripple DFlash2 Q8_0 drafter GGUF (4.30 GB, Apache 2.0, pinned revision de43be00d552bbb603955c37fe6d378f2c59abe9):
+         hf download Beinsezii/Ripple-65B-Preview-DFlash2-GGUF Ripple-65B-Preview-DFlash2-Q8_0.gguf \
+           --revision de43be00d552bbb603955c37fe6d378f2c59abe9 \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      4. Confirm both target shards and `Ripple-65B-Preview-DFlash2-Q8_0.gguf` exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" (~80.5 GB <= 110 GB VRAM).
+
+  glm-5.3-flash-gguf:
+    backend: llama.cpp
+    size_gb: "101.84 GB"
+    vram_gb: 106.5
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS/UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00001-of-00004.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    description: "GLM-5.3-Flash (320B/18B active, Unsloth UD-IQ2_XXS GGUF) primary 110 GB VRAM candidate."
+    how_it_works: "Runs a single-slot loopback llama-server process pointing at the first split GGUF shard; tight memory headroom (~106.5 GB <= 110 GB VRAM)."
+    prepare: |-
+      1. Ensure a current `llama-server` build with `glm5-next` architecture support is on PATH.
+      2. Download all UD-IQ2_XXS shards (~101.84 GB, pinned revision a38483c8cd5df544f53d70fb281afe97369d5ab6):
+         mkdir -p "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS"
+         hf download unsloth/GLM-5.3-Flash-GGUF \
+           --revision a38483c8cd5df544f53d70fb281afe97369d5ab6 \
+           --include "UD-IQ2_XXS/*" \
+           --local-dir "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS"
+      3. Verify the first shard path matches `artifact` in models.yaml (adjust shard filename if the split count differs).
+
+  glm-5.3-flash-spec-ngram:
+    backend: llama.cpp
+    size_gb: "101.84 GB (+0 GB n-gram lookup)"
+    vram_gb: 106.5
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS/UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00001-of-00004.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    speculative:
+      specType: ngram-mod
+      draftVramGb: 0
+      secondaryModel: "Prompt n-gram lookup (zero extra VRAM)"
+    description: "GLM-5.3-Flash with zero-extra-VRAM n-gram speculative decoding (stays inside the 110 GB VRAM ceiling)."
+    how_it_works: "Because GLM-5.3-Flash UD-IQ2_XXS already occupies ~106.5 GB with KV cache, an external draft model would exceed 110 GB VRAM; --spec-type ngram-mod adds zero extra weight memory."
+    prepare: |-
+      1. Ensure a current `llama-server` build with `glm5-next` support is on PATH.
+      2. Download the same UD-IQ2_XXS shards as glm-5.3-flash-gguf (~101.84 GB, no extra draft file needed):
+         mkdir -p "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS"
+         hf download unsloth/GLM-5.3-Flash-GGUF \
+           --revision a38483c8cd5df544f53d70fb281afe97369d5ab6 \
+           --include "UD-IQ2_XXS/*" \
+           --local-dir "$LLAMA_CACHE/GLM-5.3-Flash-UD-IQ2_XXS"
+      3. Confirm the first shard exists at the configured `artifact` path before starting.
+
+  glm-5.3-flash-studio:
+    backend: lm-studio
+    size_gb: "101.84 GB"
+    vram_gb: 106.5
+    serverPort: 1234
+    model: "unsloth/glm-5.3-flash-gguf"
+    contextSize: 4096
+    opt_in_only: false
+    description: "GLM-5.3-Flash local GGUF served via an attached LM Studio / llmster native v1 API."
+    how_it_works: "Attaches to an already-running LM Studio loopback API server, loads and unloads only the instance it creates, and never touches unrelated GUI loads."
+    prepare: |-
+      1. In LM Studio (0.4.0+ with a GLM5-Next-capable GGUF engine), download the local Unsloth GLM-5.3-Flash GGUF (not the cloud catalogue entry).
+      2. Disable Just-In-Time model loading and Auto-Evict in LM Studio settings, and unload any pre-loaded instance of this model.
+      3. Start the loopback API server (`lms server start --bind 127.0.0.1 --port 1234` or via the Developer tab).
+      4. Confirm the exact model `key` via `curl http://127.0.0.1:1234/api/v1/models` and update `model` in models.yaml if needed.
+
+  mistral-small-4-gguf:
+    backend: llama.cpp
+    size_gb: "68 GB (approx Q4)"
+    vram_gb: 73.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Mistral-Small-4-119B-2603-Q4_K_M.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    description: "Mistral Small 4 (119B total / 6.5B active) sparse reasoning and coding alternative via llama.cpp."
+    how_it_works: "Runs an owned loopback llama-server process using the upstream `mistral4` architecture."
+    prepare: |-
+      1. Ensure a `llama-server` build with `mistral4` support is on PATH.
+      2. Download a reviewed Q4_K_M GGUF conversion of `mistralai/Mistral-Small-4-119B-2603` into "$LLAMA_CACHE":
+         mkdir -p "$LLAMA_CACHE"
+         # Place or rename the GGUF file to:
+         #   $LLAMA_CACHE/Mistral-Small-4-119B-2603-Q4_K_M.gguf
+      3. Confirm the file exists before launching.
+
+  mistral-small-4-spec-ngram:
+    backend: llama.cpp
+    size_gb: "68 GB (+0 GB n-gram lookup)"
+    vram_gb: 73.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Mistral-Small-4-119B-2603-Q4_K_M.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    speculative:
+      specType: ngram-mod
+      draftVramGb: 0
+      secondaryModel: "Prompt n-gram lookup (zero extra VRAM)"
+    description: "Mistral Small 4 with zero-extra-VRAM prompt n-gram speculative decoding (~73 GB <= 110 GB VRAM)."
+    how_it_works: "Enables --spec-type ngram-mod on llama-server for repetitive code/edit acceleration without a mismatched secondary tokenizer."
+    prepare: |-
+      1. Ensure a `llama-server` build with `mistral4` support is on PATH.
+      2. Prepare the same GGUF as mistral-small-4-gguf at "$LLAMA_CACHE/Mistral-Small-4-119B-2603-Q4_K_M.gguf".
+      3. No secondary draft file download is required.
+
+  mistral-small-4-mlx:
+    backend: mlx-lm
+    size_gb: "67.75 GB"
+    vram_gb: 73.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Mistral-Small-4-119B-2603-4bit"
+    opt_in_only: false
+    description: "Mistral Small 4 (119B / 6.5B active) native Apple Silicon MLX 4-bit checkpoint."
+    how_it_works: "Runs an isolated offline MLX-LM Python worker over a private Unix socket (no extra TCP port, HF_HUB_OFFLINE=1)."
+    prepare: |-
+      1. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and point $LOCAL_LLM_MLX_PYTHON to its python binary.
+      2. Download the 4-bit MLX checkpoint (67.75 GB, pinned revision 87b1249207734f029ec9dcefab80eabedfa6b812):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Mistral-Small-4-119B-2603-4bit \
+           --revision 87b1249207734f029ec9dcefab80eabedfa6b812 \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Mistral-Small-4-119B-2603-4bit"
+      3. Confirm `config.json` exists inside the downloaded directory.
+
+  gpt-oss-120b:
+    backend: ollama
+    size_gb: "65.37 GB"
+    vram_gb: 71.0
+    executable: ollama
+    modelStore: "$OLLAMA_MODELS"
+    model: "gpt-oss:120b"
+    contextSize: 4096
+    opt_in_only: false
+    description: "gpt-oss-120b (117B / 5.1B active) reasoning model via an isolated local Ollama daemon."
+    how_it_works: "Stages only the pinned local manifest into a temporary directory, disables cloud/pruning, starts a dedicated loopback `ollama serve`, and verifies unload on stop."
+    prepare: |-
+      1. Ensure `ollama` is installed and on PATH.
+      2. Pull the explicit `120b` local tag (65.37 GB; do NOT use `latest` which points to a smaller variant):
+         OLLAMA_MODELS="$OLLAMA_MODELS" ollama pull gpt-oss:120b
+      3. Verify the local manifest exists under "$OLLAMA_MODELS/manifests/registry.ollama.ai/library/gpt-oss/120b".
+
+  gpt-oss-120b-mlx:
+    backend: mlx-lm
+    size_gb: "63.39 GB"
+    vram_gb: 69.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/gpt-oss-120b-MXFP4-Q8"
+    opt_in_only: false
+    description: "gpt-oss-120b (MXFP4-Q8) native Apple Silicon MLX checkpoint."
+    how_it_works: "Runs an isolated offline MLX-LM Python worker over a private Unix socket on Apple Silicon."
+    prepare: |-
+      1. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      2. Download the MXFP4-Q8 MLX checkpoint (63.39 GB, pinned revision 81e5ac3ad0af6efb1298a8e8c7a10ed2990c137b):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/gpt-oss-120b-MXFP4-Q8 \
+           --revision 81e5ac3ad0af6efb1298a8e8c7a10ed2990c137b \
+           --local-dir "$LOCAL_LLM_MLX_DIR/gpt-oss-120b-MXFP4-Q8"
+      3. Confirm `config.json` exists inside the downloaded directory.
+
+  mistral-medium-3.5-mlx:
+    backend: mlx-lm
+    size_gb: "78.00 GB"
+    vram_gb: 84.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Mistral-Medium-3.5-128B-4bit"
+    opt_in_only: false
+    description: "Mistral Medium 3.5 (dense 128B) 4-bit MLX checkpoint (Modified MIT License applies)."
+    how_it_works: "Runs an isolated offline MLX-LM worker over a private Unix socket. Dense 128B decode is heavier than sparse MoE models."
+    prepare: |-
+      1. Review the upstream Modified MIT License on `mistralai/Mistral-Medium-3.5-128B`.
+      2. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      3. Download the 4-bit MLX checkpoint (78.00 GB, pinned revision 5a7b6b72ca9eb2324a90bdb5e6079789dae68348):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Mistral-Medium-3.5-128B-4bit \
+           --revision 5a7b6b72ca9eb2324a90bdb5e6079789dae68348 \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Mistral-Medium-3.5-128B-4bit"
+
+  nemotron-3-5-super:
+    backend: ollama
+    size_gb: "90.15 GB"
+    vram_gb: 96.0
+    executable: ollama
+    modelStore: "$OLLAMA_MODELS"
+    model: "nemotron-3.5-super:120b"
+    contextSize: 4096
+    opt_in_only: false
+    description: "NVIDIA Nemotron 3.5 Super VL (120B / 12B active hybrid Mamba-2/MoE) via isolated Ollama."
+    how_it_works: "Uses a staged local manifest and dedicated loopback Ollama daemon (OpenMDW-1.1 license; cloud disabled)."
+    prepare: |-
+      1. Ensure a current `ollama` build supporting Nemotron 3.5 hybrid models is on PATH.
+      2. Pull the local 120b model (90.15 GB):
+         OLLAMA_MODELS="$OLLAMA_MODELS" ollama pull nemotron-3.5-super:120b
+      3. Confirm the local manifest exists under "$OLLAMA_MODELS/manifests/registry.ollama.ai/library/nemotron-3.5-super/120b".
+
+  llama-3.3-70b-mlx:
+    backend: mlx-lm
+    size_gb: "39.69 GB"
+    vram_gb: 45.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Llama-3.3-70B-Instruct-4bit"
+    opt_in_only: false
+    description: "Llama 3.3 70B Instruct (4-bit MLX) dense dialogue comparison baseline."
+    how_it_works: "Runs an isolated offline MLX-LM worker over a private Unix socket (Llama 3.3 Community License applies)."
+    prepare: |-
+      1. Review the Meta Llama 3.3 Community License.
+      2. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      3. Download the 4-bit MLX conversion (39.69 GB, pinned revision de2dfaf56839b7d0e834157d2401dee02726874d):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Llama-3.3-70B-Instruct-4bit \
+           --revision de2dfaf56839b7d0e834157d2401dee02726874d \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Llama-3.3-70B-Instruct-4bit"
+
+  llama-3.3-70b-mlx-spec:
+    backend: mlx-lm
+    size_gb: "40.39 GB (39.69 GB target + 0.70 GB draft)"
+    vram_gb: 45.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Llama-3.3-70B-Instruct-4bit"
+    opt_in_only: false
+    speculative:
+      specType: draft-model
+      draftArtifact: "$LOCAL_LLM_MLX_DIR/Llama-3.2-1B-Instruct-4bit"
+      draftVramGb: 1.5
+      draftMaxTokens: 4
+      secondaryModel: "mlx-community/Llama-3.2-1B-Instruct-4bit"
+    description: "Llama 3.3 70B Instruct + Llama 3.2 1B Instruct draft speculative pair on Apple Silicon MLX (46.5 GB <= 110 GB VRAM)."
+    how_it_works: "Launches offline MLX-LM worker with --draft-model and --num-draft-tokens 4. Both models share Meta's exact Llama 3 128K tokenizer and dense trimmable KV cache."
+    prepare: |-
+      1. Review the Meta Llama 3.3 and Llama 3.2 Community Licenses.
+      2. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      3. Download the primary target (39.69 GB, pinned revision de2dfaf56839b7d0e834157d2401dee02726874d):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Llama-3.3-70B-Instruct-4bit \
+           --revision de2dfaf56839b7d0e834157d2401dee02726874d \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Llama-3.3-70B-Instruct-4bit"
+      4. Download the secondary 1B draft model (~0.70 GB):
+         hf download mlx-community/Llama-3.2-1B-Instruct-4bit \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Llama-3.2-1B-Instruct-4bit"
+      5. Confirm `config.json` exists in both directories (combined VRAM ~46.5 GB <= 110 GB).
+
+  llama-3.3-70b-gguf-spec:
+    backend: llama.cpp
+    size_gb: "43.82 GB (~42.5 GB target + 1.32 GB draft)"
+    vram_gb: 48.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Llama-3.3-70B-Instruct-Q4_K_M.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    speculative:
+      specType: draft-simple
+      draftArtifact: "$LLAMA_CACHE/Llama-3.2-1B-Instruct-Q8_0.gguf"
+      draftVramGb: 2.0
+      draftMaxTokens: 5
+      secondaryModel: "bartowski/Llama-3.2-1B-Instruct-GGUF (Q8_0)"
+    description: "Llama 3.3 70B Q4_K_M + Llama 3.2 1B Q8_0 draft speculative pair via llama.cpp (~50.0 GB <= 110 GB VRAM)."
+    how_it_works: "Runs llama-server with --spec-type draft-simple --spec-draft-model Llama-3.2-1B-Instruct-Q8_0.gguf --spec-draft-n-max 5 using the shared Llama 3 128K vocabulary."
+    prepare: |-
+      1. Ensure `llama-server` (from llama.cpp) is on PATH and review the Meta Llama 3.3 / 3.2 licenses.
+      2. Download the primary target GGUF (~42.5 GB):
+         mkdir -p "$LLAMA_CACHE"
+         hf download bartowski/Llama-3.3-70B-Instruct-GGUF Llama-3.3-70B-Instruct-Q4_K_M.gguf \
+           --local-dir "$LLAMA_CACHE"
+      3. Download the secondary 1B Q8_0 draft GGUF (~1.32 GB):
+         hf download bartowski/Llama-3.2-1B-Instruct-GGUF Llama-3.2-1B-Instruct-Q8_0.gguf \
+           --local-dir "$LLAMA_CACHE"
+      4. Confirm both files exist under "$LLAMA_CACHE" (combined VRAM ~50.0 GB <= 110 GB).
+
+  qwen4-35b-a3b:
+    backend: llama.cpp
+    size_gb: "32.90 GB"
+    vram_gb: 38.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    description: "Qwen4-35B-A3B (35B MoE / ~3.8B active, Q4_K_M GGUF, Apache 2.0) fast hybrid DeltaNet/QSA model."
+    how_it_works: "Runs an owned single-slot loopback llama-server (v1.2.0+ with qwen4_moe and lazy PLE loading; ~38 GB <= 110 GB VRAM)."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= v1.2.0 with `qwen4_moe` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the official Q4_K_M GGUF shards (32.90 GB, pinned revision 3491e7cd686ae33d406931faf76db98fc6cb9c06):
+         mkdir -p "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M"
+         hf download ggml-org/Qwen4-35B-A3B-GGUF \
+           --revision 3491e7cd686ae33d406931faf76db98fc6cb9c06 \
+           --include "Qwen4-35B-A3B-Q4_K_M-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M"
+      3. Confirm all 3 shards exist under "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M".
+
+  qwen4-35b-a3b-spec-mtp:
+    backend: llama.cpp
+    size_gb: "34.91 GB (32.90 GB target + 2.01 GB MTP sidecar)"
+    vram_gb: 38.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    speculative:
+      specType: draft-mtp
+      draftArtifact: "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+      draftVramGb: 2.5
+      draftMaxTokens: 4
+      secondaryModel: "ggml-org/Qwen4-35B-A3B-GGUF (mtp-Qwen4-35B-A3B-Q8_0.gguf)"
+    description: "Qwen4-35B-A3B Q4_K_M + official MTP speculative sidecar via llama.cpp (~40.5 GB <= 110 GB VRAM)."
+    how_it_works: "Runs llama-server with --spec-type draft-mtp --spec-draft-model mtp-Qwen4-35B-A3B-Q8_0.gguf --spec-draft-n-max 4 using Qwen4's native Multi-Token Prediction head."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= v1.2.0 with `qwen4_moe` + `draft-mtp` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the Q4_K_M target shards (32.90 GB, shared with qwen4-35b-a3b) and Q8_0 MTP sidecar (2.01 GB, pinned revision 3491e7cd686ae33d406931faf76db98fc6cb9c06):
+         mkdir -p "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M"
+         hf download ggml-org/Qwen4-35B-A3B-GGUF \
+           --revision 3491e7cd686ae33d406931faf76db98fc6cb9c06 \
+           --include "Qwen4-35B-A3B-Q4_K_M-*.gguf" \
+           --include "mtp-Qwen4-35B-A3B-Q8_0.gguf" \
+           --local-dir "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M"
+      3. Confirm all 3 target shards and `mtp-Qwen4-35B-A3B-Q8_0.gguf` exist under "$LLAMA_CACHE/Qwen4-35B-A3B-Q4_K_M".
+
+  qwen4-35b-a3b-q8-spec-mtp:
+    backend: llama.cpp
+    size_gb: "51.01 GB (49.00 GB target + 2.01 GB MTP sidecar)"
+    vram_gb: 55.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Qwen4-35B-A3B-Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    speculative:
+      specType: draft-mtp
+      draftArtifact: "$LLAMA_CACHE/Qwen4-35B-A3B-Q8_0/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+      draftVramGb: 2.5
+      draftMaxTokens: 4
+      secondaryModel: "ggml-org/Qwen4-35B-A3B-GGUF (mtp-Qwen4-35B-A3B-Q8_0.gguf)"
+    description: "Qwen4-35B-A3B near-lossless Q8_0 + official MTP speculative sidecar (~57.5 GB <= 110 GB VRAM)."
+    how_it_works: "High-precision Q8_0 Qwen4-35B-A3B with native --spec-type draft-mtp speculative decoding, leaving >50 GB VRAM headroom on 110 GB hosts."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= v1.2.0 with `qwen4_moe` + `draft-mtp` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the Q8_0 target shards (49.00 GB) and Q8_0 MTP sidecar (2.01 GB, pinned revision 3491e7cd686ae33d406931faf76db98fc6cb9c06):
+         mkdir -p "$LLAMA_CACHE/Qwen4-35B-A3B-Q8_0"
+         hf download ggml-org/Qwen4-35B-A3B-GGUF \
+           --revision 3491e7cd686ae33d406931faf76db98fc6cb9c06 \
+           --include "Qwen4-35B-A3B-Q8_0-*.gguf" \
+           --include "mtp-Qwen4-35B-A3B-Q8_0.gguf" \
+           --local-dir "$LLAMA_CACHE/Qwen4-35B-A3B-Q8_0"
+      3. Confirm all 3 target shards and `mtp-Qwen4-35B-A3B-Q8_0.gguf` exist under "$LLAMA_CACHE/Qwen4-35B-A3B-Q8_0".
+
+  qwen4-35b-a3b-mlx:
+    backend: mlx-lm
+    size_gb: "32.18 GB"
+    vram_gb: 37.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Qwen4-35B-A3B-4bit"
+    opt_in_only: false
+    description: "Qwen4-35B-A3B (4-bit MLX, Apache 2.0) native Apple Silicon checkpoint."
+    how_it_works: "Runs an isolated offline MLX-LM worker over a private Unix socket on Apple Silicon (~37 GB <= 110 GB VRAM)."
+    prepare: |-
+      1. Provision an Apple Silicon Python environment with a Qwen4-capable `mlx-lm` build and set $LOCAL_LLM_MLX_PYTHON.
+      2. Download the 4-bit MLX checkpoint (32.18 GB, pinned revision 8f55c0174eea7d6ee46ccaefdc1b59b219800209):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Qwen4-35B-A3B-4bit \
+           --revision 8f55c0174eea7d6ee46ccaefdc1b59b219800209 \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Qwen4-35B-A3B-4bit"
+      3. Confirm `config.json` exists inside the downloaded directory.
+
+  qwen3-coder-next:
+    backend: mlx-lm
+    size_gb: "44.84 GB"
+    vram_gb: 50.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Qwen3-Coder-Next-4bit"
+    opt_in_only: true
+    description: "Qwen3-Coder-Next (4-bit MLX) explicit opt-in / last-resort coding model (never automatic fallback)."
+    how_it_works: "Runs an isolated offline MLX-LM worker only when explicitly selected by name. Uses hybrid linear-attention cache (incompatible with generic mlx-lm --draft-model)."
+    prepare: |-
+      1. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      2. Download the 4-bit MLX checkpoint (44.84 GB, pinned revision 7b9321eabb85ce79625cac3f61ea691e4ea984b5):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Qwen3-Coder-Next-4bit \
+           --revision 7b9321eabb85ce79625cac3f61ea691e4ea984b5 \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Qwen3-Coder-Next-4bit"
+      3. Confirm `config.json` exists inside the downloaded directory.
+
+  qwen2.5-72b-mlx-spec:
+    backend: mlx-lm
+    size_gb: "41.85 GB (40.90 GB target + 0.95 GB draft)"
+    vram_gb: 46.0
+    executable: "$LOCAL_LLM_MLX_PYTHON"
+    artifact: "$LOCAL_LLM_MLX_DIR/Qwen2.5-72B-Instruct-4bit"
+    opt_in_only: true
+    speculative:
+      specType: draft-model
+      draftArtifact: "$LOCAL_LLM_MLX_DIR/Qwen2.5-1.5B-Instruct-4bit"
+      draftVramGb: 1.5
+      draftMaxTokens: 4
+      secondaryModel: "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+    description: "Qwen2.5-72B-Instruct + Qwen2.5-1.5B-Instruct draft speculative pair on MLX (explicit opt-in; 47.5 GB <= 110 GB VRAM)."
+    how_it_works: "Explicit opt-in dense speculative pair whose original tokenizer.json definitions were verified identical (sources.md#s13) with a trimmable dense KV cache."
+    prepare: |-
+      1. Review the custom Qwen License on `Qwen/Qwen2.5-72B-Instruct`.
+      2. Provision an Apple Silicon Python environment with `mlx-lm` 0.31+ and set $LOCAL_LLM_MLX_PYTHON.
+      3. Download the primary target (40.90 GB, pinned revision 36a74b07390031bb18c9f12fb7c06699bc6273c4):
+         mkdir -p "$LOCAL_LLM_MLX_DIR"
+         hf download mlx-community/Qwen2.5-72B-Instruct-4bit \
+           --revision 36a74b07390031bb18c9f12fb7c06699bc6273c4 \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Qwen2.5-72B-Instruct-4bit"
+      4. Download the secondary 1.5B draft model (~0.95 GB):
+         hf download mlx-community/Qwen2.5-1.5B-Instruct-4bit \
+           --local-dir "$LOCAL_LLM_MLX_DIR/Qwen2.5-1.5B-Instruct-4bit"
+      5. Confirm `config.json` exists in both directories (combined VRAM ~47.5 GB <= 110 GB).
+
+  gemma-3-1b:
+    backend: ollama
+    size_gb: "0.81 GB"
+    vram_gb: 2.0
+    executable: ollama
+    modelStore: "$OLLAMA_MODELS"
+    model: "gemma3:1b"
+    contextSize: 2048
+    opt_in_only: false
+    description: "Gemma 3 1B lightweight control model (live-tested on Darwin ARM64 via Ollama)."
+    how_it_works: "Fast verification model running in an isolated loopback Ollama daemon with confirmed unload on stop."
+    prepare: |-
+      1. Ensure `ollama` is installed and on PATH.
+      2. Pull the lightweight local model (~815 MB):
+         OLLAMA_MODELS="$OLLAMA_MODELS" ollama pull gemma3:1b
+      3. Confirm the manifest exists under "$OLLAMA_MODELS/manifests/registry.ollama.ai/library/gemma3/1b".
+
+  gemma-4-26b:
+    backend: llama.cpp
+    size_gb: "16.95 GB"
+    vram_gb: 20.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    description: "Gemma 4 26B-A4B-it (UD-Q4_K_M GGUF) medium control model (Linux GPU smoke-tested)."
+    how_it_works: "Runs an owned single-slot loopback llama-server process; Apache-2.0 licensed."
+    prepare: |-
+      1. Ensure `llama-server` (from llama.cpp) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the UD-Q4_K_M GGUF (16.95 GB, pinned revision c099eb48e663fd284577b04978a94ffccb261841):
+         mkdir -p "$LLAMA_CACHE"
+         hf download unsloth/gemma-4-26B-A4B-it-GGUF gemma-4-26B-A4B-it-UD-Q4_K_M.gguf \
+           --revision c099eb48e663fd284577b04978a94ffccb261841 \
+           --local-dir "$LLAMA_CACHE"
+      3. Confirm the file exists at "$LLAMA_CACHE/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf".
+
+  gemma-4-26b-spec:
+    backend: llama.cpp
+    size_gb: "19.55 GB (16.95 GB target + ~2.60 GB draft)"
+    vram_gb: 20.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+    contextSize: 4096
+    opt_in_only: false
+    speculative:
+      specType: draft-simple
+      draftArtifact: "$LLAMA_CACHE/gemma-4-E2B-it-Q8_0.gguf"
+      draftVramGb: 4.5
+      draftMaxTokens: 5
+      secondaryModel: "unsloth/gemma-4-E2B-it-GGUF (Q8_0)"
+    description: "Gemma 4 26B-A4B + Gemma 4 E2B draft speculative pair via llama.cpp (~24.5 GB <= 110 GB VRAM)."
+    how_it_works: "Pairs Gemma 4 26B-A4B with the matching Gemma 4 E2B model sharing the exact Gemma 4 262K SentencePiece tokenizer via --spec-type draft-simple."
+    prepare: |-
+      1. Ensure `llama-server` (from llama.cpp) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the primary Gemma 4 26B-A4B GGUF (16.95 GB, pinned revision c099eb48e663fd284577b04978a94ffccb261841):
+         mkdir -p "$LLAMA_CACHE"
+         hf download unsloth/gemma-4-26B-A4B-it-GGUF gemma-4-26B-A4B-it-UD-Q4_K_M.gguf \
+           --revision c099eb48e663fd284577b04978a94ffccb261841 \
+           --local-dir "$LLAMA_CACHE"
+      3. Download the secondary Gemma 4 E2B draft GGUF (~2.60 GB):
+         hf download unsloth/gemma-4-E2B-it-GGUF gemma-4-E2B-it-Q8_0.gguf \
+           --local-dir "$LLAMA_CACHE"
+      4. Confirm both files exist under "$LLAMA_CACHE" (combined VRAM ~24.5 GB <= 110 GB).
+
+  qwen3-coder-30b-a3b:
+    backend: llama.cpp
+    size_gb: "17.46 GB"
+    vram_gb: 21.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Qwen3-Coder-30B-A3B-Instruct-Q4_K_S.gguf"
+    contextSize: 4096
+    opt_in_only: true
+    description: "Qwen3-Coder-30B-A3B-Instruct (Q4_K_S GGUF) explicit opt-in smaller coding control."
+    how_it_works: "Runs an owned single-slot loopback llama-server process only when explicitly selected by name."
+    prepare: |-
+      1. Ensure `llama-server` (from llama.cpp) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the Q4_K_S GGUF (17.46 GB, pinned revision b17cb02dd882d5b6ab62fc777ad2995f19668350):
+         mkdir -p "$LLAMA_CACHE"
+         hf download unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF Qwen3-Coder-30B-A3B-Instruct-Q4_K_S.gguf \
+           --revision b17cb02dd882d5b6ab62fc777ad2995f19668350 \
+           --local-dir "$LLAMA_CACHE"
+      3. Confirm the file exists at "$LLAMA_CACHE/Qwen3-Coder-30B-A3B-Instruct-Q4_K_S.gguf".
+
+  qwen3-coder-30b-a3b-spec:
+    backend: llama.cpp
+    size_gb: "18.10 GB (17.46 GB target + 0.64 GB draft)"
+    vram_gb: 21.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Qwen3-Coder-30B-A3B-Instruct-Q4_K_S.gguf"
+    contextSize: 4096
+    opt_in_only: true
+    speculative:
+      specType: draft-simple
+      draftArtifact: "$LLAMA_CACHE/Qwen3-0.6B-Q8_0.gguf"
+      draftVramGb: 1.5
+      draftMaxTokens: 5
+      secondaryModel: "unsloth/Qwen3-0.6B-GGUF (Q8_0)"
+    description: "Qwen3-Coder-30B-A3B + Qwen3-0.6B draft speculative pair via llama.cpp (explicit opt-in; ~22.5 GB <= 110 GB VRAM)."
+    how_it_works: "Explicit opt-in Qwen3 coding pair sharing the exact Qwen3 151,936-token vocabulary via --spec-type draft-simple --spec-draft-n-max 5."
+    prepare: |-
+      1. Ensure `llama-server` (from llama.cpp) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the primary target GGUF (17.46 GB, pinned revision b17cb02dd882d5b6ab62fc777ad2995f19668350):
+         mkdir -p "$LLAMA_CACHE"
+         hf download unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF Qwen3-Coder-30B-A3B-Instruct-Q4_K_S.gguf \
+           --revision b17cb02dd882d5b6ab62fc777ad2995f19668350 \
+           --local-dir "$LLAMA_CACHE"
+      3. Download the secondary Qwen3-0.6B Q8_0 draft GGUF (~0.64 GB):
+         hf download unsloth/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf \
+           --local-dir "$LLAMA_CACHE"
+      4. Confirm both files exist under "$LLAMA_CACHE" (combined VRAM ~22.5 GB <= 110 GB).

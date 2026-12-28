@@ -1,6 +1,7 @@
 { pkgs, isHomeManager ? false, ... }:
 
 let
+  gdscriptFormatter = pkgs.callPackage ../../../packages/gdscript-formatter { };
   sharedPackages = with pkgs; [
     # Language tooling
     tree-sitter
@@ -22,7 +23,7 @@ let
 
     # Godot
     godot
-    gdscript-formatter
+    gdscriptFormatter
     blender
 
     # JavaScript / TypeScript

@@ -15,8 +15,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "install-synergy.sh"
 TOOLS = REPO / "tests/fixtures/synergy_tool.py"
-BASH = shutil.which("bash")
-NIX = shutil.which("nix")
+BASH = shutil.which("bash") or ""
+NIX = shutil.which("nix") or ""
 TEST_VERSION = "3.12.4"
 
 
@@ -47,7 +47,14 @@ class SynergyInstallerTests(unittest.TestCase):
         )
         tools = self.root / "bin"
         tools.mkdir()
+        # NixOS does not provide coreutils in Python's default /bin:/usr/bin.
+        for name in ("mktemp", "mkdir", "mv", "rm"):
+            binary = shutil.which(name)
+            if binary is None:
+                self.skipTest(f"{name} is required")
+            (tools / name).symlink_to(binary)
         for name in (
+            "ostree",
             "uname",
             "curl",
             "hdiutil",
@@ -88,7 +95,7 @@ class SynergyInstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("eyJmaXh0dXJlIjowfQ", result.stdout + result.stderr)
 
-    def test_linux_reinstalls_the_requested_release_on_every_run(self):
+    def test_linux_reconciles_the_requested_release_on_every_run(self):
         apt = ["apt-get", "install", "-y", "--reinstall", "--allow-downgrades"]
         rpm = ["rpm", "-U", "--replacepkgs", "--oldpackage"]
         flatpak = [
@@ -97,7 +104,6 @@ class SynergyInstallerTests(unittest.TestCase):
             "--system",
             "--noninteractive",
             "--bundle",
-            "--reinstall",
         ]
         cases = [
             ("ubuntu", "26.04", "ubuntu-26.04", "noble.deb", apt, ()),
@@ -116,6 +122,7 @@ class SynergyInstallerTests(unittest.TestCase):
         for distro, release, platform, artifact, command, options in cases:
             with self.subTest(distro=distro, release=release, platform=platform):
                 journal.unlink(missing_ok=True)
+                (self.root / "installed").unlink(missing_ok=True)
                 self.release.write_text(
                     f"ID={distro}\nVERSION_ID={release}\n", encoding="utf-8"
                 )
@@ -125,8 +132,30 @@ class SynergyInstallerTests(unittest.TestCase):
                     self.assert_installed(self.install(platform, filename, *options))
                 events = journal.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(
-                    [json.loads(line) for line in events], [command, command]
+                    [json.loads(line) for line in events],
+                    [command] if platform == "flatpak" else [command, command],
                 )
+
+    def test_flatpak_updates_a_different_commit_then_skips_the_same_bundle(self):
+        installed = self.root / "installed"
+        installed.write_text("b" * 64)
+        filename = f"synergy-{TEST_VERSION}-linux-noble-x86_64.flatpak"
+        for _ in range(2):
+            self.assert_installed(self.install("flatpak", filename, "--flatpak"))
+        self.assertEqual(installed.read_text(), "a" * 64)
+        self.assertEqual(len((self.root / "transactions").read_text().splitlines()), 1)
+
+    def test_flatpak_does_not_hide_install_or_verification_failures(self):
+        filename = f"synergy-{TEST_VERSION}-linux-noble-x86_64.flatpak"
+        for failure in ("import", "install", "wrong-commit"):
+            with self.subTest(failure=failure):
+                installed = self.root / "installed"
+                installed.write_text("b" * 64)
+                self.env["FLATPAK_FAILURE"] = failure
+                result = self.install("flatpak", filename, "--flatpak")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(f"Synergy {TEST_VERSION} installed.", result.stdout)
+                self.assertEqual(installed.read_text(), "b" * 64)
 
     def test_macos_replaces_an_existing_app_without_reading_bundle_metadata(self):
         old_app = self.apps / "Synergy.app"

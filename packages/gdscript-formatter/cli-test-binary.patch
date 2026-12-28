@@ -1,0 +1,16 @@
+diff --git a/tests/cli_tests.rs b/tests/cli_tests.rs
+--- a/tests/cli_tests.rs
++++ b/tests/cli_tests.rs
+@@ -20,11 +20,5 @@
+ fn formatter_command(directory: &std::path::Path, args: &[&str]) -> Command {
+-    let binary = std::env::current_exe()
+-        .expect("test executable path should be available")
+-        .parent()
+-        .expect("test executable should have a parent")
+-        .parent()
+-        .expect("test executable should be in target/debug/deps")
+-        .join("gdscript-formatter");
++    let binary = env!("CARGO_BIN_EXE_gdscript-formatter");
+     let mut command = Command::new(binary);
+     command.current_dir(directory).args(args);
+     command

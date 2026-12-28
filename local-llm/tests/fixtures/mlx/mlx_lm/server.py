@@ -9,8 +9,10 @@ from pathlib import Path
 
 
 class ResponseGenerator:
-    def __init__(self, model):
+    def __init__(self, model, draft_model=None, num_draft_tokens=None):
         self.model = model
+        self.draft_model = draft_model
+        self.num_draft_tokens = num_draft_tokens
 
     def stop_and_join(self):
         pass
@@ -19,6 +21,8 @@ class ResponseGenerator:
 class APIHandler(BaseHTTPRequestHandler):
     def __init__(self, responses, *args):
         self.model = responses.model
+        self.draft_model = responses.draft_model
+        self.num_draft_tokens = responses.num_draft_tokens
         super().__init__(*args)
 
     def do_POST(self):
@@ -31,6 +35,14 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         content = artifact.read_text(encoding="utf-8")
+        if self.draft_model:
+            draft_file = Path(self.draft_model) / "fixture.txt"
+            if not draft_file.is_file():
+                self.send_error(400)
+                return
+            content += f"+draft={draft_file.read_text(encoding='utf-8')}"
+            if self.num_draft_tokens is not None:
+                content += f":n={self.num_draft_tokens}"
         if body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -67,7 +79,13 @@ def main():
         raise ImportError("ModelScope is not installed in the fixture runtime")
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
+    parser.add_argument("--draft-model")
+    parser.add_argument("--num-draft-tokens", type=int)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--log-level")
     args = parser.parse_args()
-    _run_http_server("127.0.0.1", args.port, ResponseGenerator(args.model))
+    _run_http_server(
+        "127.0.0.1",
+        args.port,
+        ResponseGenerator(args.model, args.draft_model, args.num_draft_tokens),
+    )

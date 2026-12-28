@@ -11,8 +11,13 @@ UPDATE_LOCK=${2:-}
 # Detect OS
 OS="$(uname -s)"
 
-if [[ "$ACTION" != "switch" && "$ACTION" != "test" ]]; then
-  echo "Error: Invalid action '$ACTION'. Only 'switch' or 'test' are allowed." >&2
+if [[ "$ACTION" == "build" ]]; then
+  if [[ "$OS" != "Linux" || ! -f /etc/NIXOS ]]; then
+    echo "Error: The build-only action requires NixOS." >&2
+    exit 1
+  fi
+elif [[ "$ACTION" != "switch" && "$ACTION" != "test" ]]; then
+  echo "Error: Invalid action '$ACTION'. Use 'build', 'switch' or 'test'." >&2
   exit 1
 fi
 
@@ -28,6 +33,12 @@ fi
 
 echo "Detected OS: $OS"
 echo "Target Host: $HOST"
+
+if [[ "$ACTION" == "build" ]]; then
+  echo "Building the NixOS system without activation..."
+  exec nix build ".#nixosConfigurations.$HOST.config.system.build.toplevel" \
+    --print-out-paths --no-link --option max-jobs 1 --no-write-lock-file
+fi
 
 COMMON_FLAGS=(--flake ".#$HOST" --option max-jobs 1 --no-write-lock-file)
 
