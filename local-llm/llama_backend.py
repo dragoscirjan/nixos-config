@@ -42,6 +42,53 @@ DRAFT_REQUIRED_SPEC_TYPES = frozenset(
 )
 
 
+def validate_speculative(
+    spec_type: object,
+    draft_artifact: object,
+    draft_max_tokens: object,
+    *,
+    require_absolute_draft: bool = False,
+) -> tuple[str | None, str | None, int | None]:
+    """Validate llama.cpp speculative decoding options and apply default specType."""
+    if draft_artifact is not None:
+        if (
+            not isinstance(draft_artifact, str)
+            or not draft_artifact.strip()
+            or "\0" in draft_artifact
+        ):
+            raise ValueError("llama.cpp draftArtifact must be a non-empty path.")
+        if require_absolute_draft and not Path(draft_artifact).is_absolute():
+            raise ValueError("llama.cpp draftArtifact must be an absolute path.")
+
+    resolved_type: str | None
+    if spec_type is None:
+        resolved_type = "draft-simple" if draft_artifact is not None else None
+    elif isinstance(spec_type, str) and spec_type in SPEC_TYPES:
+        resolved_type = spec_type
+    else:
+        raise ValueError(f"Unsupported llama.cpp specType '{spec_type}'.")
+
+    if resolved_type in DRAFT_REQUIRED_SPEC_TYPES and draft_artifact is None:
+        raise ValueError(
+            f"llama.cpp specType '{resolved_type}' requires draftArtifact."
+        )
+    if (
+        resolved_type is not None
+        and resolved_type.startswith("ngram-")
+        and draft_artifact is not None
+    ):
+        raise ValueError(
+            f"llama.cpp specType '{resolved_type}' does not use a draftArtifact."
+        )
+
+    if draft_max_tokens is not None and (
+        type(draft_max_tokens) is not int or not 1 <= draft_max_tokens <= 64
+    ):
+        raise ValueError("draftMaxTokens must be an integer between 1 and 64.")
+
+    return resolved_type, draft_artifact, draft_max_tokens
+
+
 @dataclass(frozen=True)
 class Profile:
     executable: str

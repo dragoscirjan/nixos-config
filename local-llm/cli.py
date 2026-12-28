@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,6 +29,12 @@ SERVER_ENTRY = ROOT / "server.py"
 DEFAULT_PUBLIC_MODEL = "local-llm"
 
 
+class _CliError(RuntimeError):
+    def __init__(self, message: str, *, exit_code: int = 1) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 def _default_app_state_dir() -> Path:
     override = os.environ.get("LOCAL_LLM_STATE_DIR")
     if override:
@@ -40,10 +47,9 @@ def _default_state_dir() -> Path:
 
 
 def _read_last_model() -> str | None:
-    path = _default_app_state_dir() / "last-model"
     try:
-        value = path.read_text(encoding="utf-8").strip()
-        return value or None
+        value = (_default_app_state_dir() / "last-model").read_text(encoding="utf-8")
+        return value.strip() or None
     except OSError:
         return None
 
@@ -58,6 +64,135 @@ def _save_last_model(model: str) -> None:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+def _require_model(cat: catalog.Catalog, name: str) -> catalog.CatalogEntry:
+    entry = cat.models.get(name)
+    if entry is None:
+        available = ", ".join(cat.models)
+        raise _CliError(
+            f"Unknown model '{name}'. Available models: {available}", exit_code=2
+        )
+    return entry
+
+
+def _use_color(mode: str, *, stream: Any = None) -> bool:
+    if mode == "always":
+        return True
+    if mode == "never":
+        return False
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    if os.environ.get("CLICOLOR_FORCE", "0") != "0" or os.environ.get("FORCE_COLOR"):
+        return True
+    target = sys.stdout if stream is None else stream
+    return bool(getattr(target, "isatty", lambda: False)())
+
+
+class _Palette:
+    _STATE_STYLES = {
+        "ready": ("1;32", "[READY]"),
+        "update": ("1;33", "[NEEDS UPDATE]"),
+        "partial": ("1;33", "[PARTIAL]"),
+        "missing": ("1;31", "[NOT DOWNLOADED]"),
+        "attached": ("1;36", "[ATTACHED (unprobed)]"),
+    }
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def wrap(self, code: str, text: str) -> str:
+        return f"\x1b[{code}m{text}\x1b[0m" if self.enabled else text
+
+    def state_badge(self, state: str) -> str:
+        code, label = self._STATE_STYLES.get(state, ("1;31", f"[{state.upper()}]"))
+        return self.wrap(code, label)
+
+    def spec_badge(self, spec_type: str) -> str:
+        return self.wrap("35", f"[speculative:{spec_type}]")
+
+
+def _confirm(prompt: str, *, default: bool) -> bool | None:
+    """Prompt on stderr for yes/no; returns None on KeyboardInterrupt, False on EOF."""
+    print(prompt, end="", file=sys.stderr, flush=True)
+    try:
+        raw = sys.stdin.readline()
+    except KeyboardInterrupt:
+        print("", file=sys.stderr)
+        return None
+    if raw == "":
+        print("", file=sys.stderr)
+        return False
+    answer = raw.strip().lower()
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def _prompt_model_choice(
+    candidates: list[tuple[str, catalog.CatalogEntry, catalog.PreflightResult]],
+    *,
+    max_vram_gb: float,
+    title: str,
+    prompt_prefix: str,
+    color_mode: str = "auto",
+    default_name: str | None = None,
+    show_size: bool = False,
+) -> str | None:
+    pal = _Palette(_use_color(color_mode, stream=sys.stderr))
+    names = [name for name, _, _ in candidates]
+    print(pal.wrap("1", title), file=sys.stderr)
+    for idx, (name, entry, status) in enumerate(candidates, start=1):
+        extras = ""
+        if entry.speculative and entry.speculative.spec_type:
+            extras += " " + pal.spec_badge(entry.speculative.spec_type)
+        if default_name is not None and name == default_name:
+            extras += " " + pal.wrap("1;36", "[default]")
+        size = f", {entry.size_gb}" if show_size and entry.size_gb else ""
+        vram = (
+            f", ~{entry.total_vram_gb:g}/{max_vram_gb:g}GB"
+            if entry.vram_gb is not None
+            else ""
+        )
+        meta = pal.wrap("2", f"({entry.backend}{size}{vram})")
+        print(
+            f"  {idx}) {pal.wrap('1', name)} {pal.state_badge(status.state)}{extras} {meta}",
+            file=sys.stderr,
+        )
+
+    suffix = f" (Enter for {default_name})" if default_name is not None else ""
+    retry_hint = (
+        f", or press Enter for {default_name}" if default_name is not None else ""
+    )
+    while True:
+        print(
+            f"{prompt_prefix} [1-{len(candidates)}]{suffix}: ",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
+        try:
+            raw = sys.stdin.readline()
+        except KeyboardInterrupt:
+            print("", file=sys.stderr)
+            return None
+        if raw == "":
+            print("", file=sys.stderr)
+            return None
+        choice = raw.strip()
+        if not choice and default_name is not None:
+            return default_name
+        if choice.isdecimal():
+            num = int(choice)
+            if 1 <= num <= len(candidates):
+                return candidates[num - 1][0]
+        if choice in names:
+            return choice
+        print(
+            f"Invalid selection {choice!r}. Enter a number 1-{len(candidates)}, "
+            f"a listed model name{retry_hint}.",
+            file=sys.stderr,
+        )
 
 
 def _read_ready_line(
@@ -123,36 +258,41 @@ def _preload_model(
             watcher.join(timeout=1)
 
 
-def _use_color(mode: str, *, stream: Any = None) -> bool:
-    if mode == "always":
-        return True
-    if mode == "never":
-        return False
-    if os.environ.get("NO_COLOR") is not None:
-        return False
-    if os.environ.get("CLICOLOR_FORCE", "0") != "0" or os.environ.get("FORCE_COLOR"):
-        return True
-    target = sys.stdout if stream is None else stream
-    return bool(getattr(target, "isatty", lambda: False)())
-
-
-class _Palette:
-    def __init__(self, enabled: bool) -> None:
-        self.enabled = enabled
-
-    def wrap(self, code: str, text: str) -> str:
-        return f"\x1b[{code}m{text}\x1b[0m" if self.enabled else text
-
-    def state_badge(self, state: str) -> str:
-        mapping = {
-            "ready": ("1;32", "[READY]"),
-            "update": ("1;33", "[NEEDS UPDATE]"),
-            "partial": ("1;33", "[PARTIAL]"),
-            "missing": ("1;31", "[NOT DOWNLOADED]"),
-            "attached": ("1;36", "[ATTACHED (unprobed)]"),
-        }
-        code, label = mapping.get(state, ("1;31", f"[{state.upper()}]"))
-        return self.wrap(code, label)
+def _build_list_record(
+    name: str,
+    entry: catalog.CatalogEntry,
+    status: catalog.PreflightResult,
+    max_vram_gb: float,
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "backend": entry.backend,
+        "size_gb": entry.size_gb,
+        "vram_gb": entry.total_vram_gb if entry.vram_gb is not None else None,
+        "maxVramGb": max_vram_gb,
+        "contextSize": entry.context_size,
+        "opt_in_only": entry.opt_in_only,
+        "speculative": (
+            {
+                "specType": entry.speculative.spec_type,
+                "secondaryModel": entry.speculative.secondary_model,
+                "draftVramGb": entry.speculative.draft_vram_gb,
+                "draftMaxTokens": entry.speculative.draft_max_tokens,
+            }
+            if entry.speculative
+            else None
+        ),
+        "ready": status.ready,
+        "probed": status.probed,
+        "state": status.state,
+        "localRevision": status.local_revision,
+        "targetRevision": status.target_revision,
+        "updateReason": status.update_reason,
+        "missing": list(status.missing),
+        "description": entry.description,
+        "how_it_works": entry.how_it_works,
+        "prepare": catalog.render_prepare_text(entry),
+    }
 
 
 def _matches_list_filters(item: dict[str, Any], args: argparse.Namespace) -> bool:
@@ -168,86 +308,25 @@ def _matches_list_filters(item: dict[str, Any], args: argparse.Namespace) -> boo
             return False
     if args.filter:
         needle = args.filter.lower()
-        haystack_parts = [
+        parts = [
             str(item["name"]),
             str(item["backend"]),
             str(item["description"]),
             str(item["state"]),
         ]
         if item["speculative"] and item["speculative"].get("secondaryModel"):
-            haystack_parts.append(str(item["speculative"]["secondaryModel"]))
-        if needle not in " ".join(haystack_parts).lower():
+            parts.append(str(item["speculative"]["secondaryModel"]))
+        if needle not in " ".join(parts).lower():
             return False
     return True
 
 
-def _cmd_list(args: argparse.Namespace) -> int:
-    cat = catalog.load_catalog(args.config)
-    all_records: list[dict[str, Any]] = []
-    upstream_cache: dict[str, str | None] = {}
-
-    def cached_upstream(repo_id: str) -> str | None:
-        if repo_id not in upstream_cache:
-            upstream_cache[repo_id] = catalog.fetch_upstream_revision(repo_id)
-        return upstream_cache[repo_id]
-
-    for name, entry in cat.models.items():
-        status = catalog.check_model_ready(
-            entry,
-            probe_lm_studio=args.probe_lm_studio,
-            check_updates=args.check_updates,
-            upstream_lookup=cached_upstream if args.check_updates else None,
-        )
-        all_records.append(
-            {
-                "name": name,
-                "backend": entry.backend,
-                "size_gb": entry.size_gb,
-                "vram_gb": entry.total_vram_gb if entry.vram_gb is not None else None,
-                "maxVramGb": cat.max_vram_gb,
-                "contextSize": entry.context_size,
-                "opt_in_only": entry.opt_in_only,
-                "speculative": (
-                    {
-                        "specType": entry.speculative.spec_type,
-                        "secondaryModel": entry.speculative.secondary_model,
-                        "draftVramGb": entry.speculative.draft_vram_gb,
-                        "draftMaxTokens": entry.speculative.draft_max_tokens,
-                    }
-                    if entry.speculative
-                    else None
-                ),
-                "ready": status.ready,
-                "probed": status.probed,
-                "state": status.state,
-                "localRevision": status.local_revision,
-                "targetRevision": status.target_revision,
-                "updateReason": status.update_reason,
-                "missing": list(status.missing),
-                "description": entry.description,
-                "how_it_works": entry.how_it_works,
-                "prepare": catalog.render_prepare_text(entry),
-            }
-        )
-
-    records = [item for item in all_records if _matches_list_filters(item, args)]
-
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "config": str(args.config),
-                    "port": cat.port,
-                    "librechatPort": cat.librechat_port,
-                    "maxVramGb": cat.max_vram_gb,
-                    "totalModels": len(all_records),
-                    "models": records,
-                },
-                indent=2,
-            )
-        )
-        return 0
-
+def _render_list_text(
+    cat: catalog.Catalog,
+    records: list[dict[str, Any]],
+    total_count: int,
+    args: argparse.Namespace,
+) -> None:
     pal = _Palette(_use_color(args.color))
     counts = {
         key: sum(1 for item in records if item["state"] == key)
@@ -268,20 +347,17 @@ def _cmd_list(args: argparse.Namespace) -> int:
             pal.wrap("36", f"{counts['attached']} attached"),
         ]
     )
-    print(f"Showing {len(records)}/{len(all_records)}: {summary}\n")
+    print(f"Showing {len(records)}/{total_count}: {summary}\n")
     if not records:
         print(pal.wrap("33", "No models matched the given filters."))
-        return 0
+        return
 
     for item in records:
-        badge = pal.state_badge(item["state"])
         flags = ""
         if item["opt_in_only"]:
             flags += " " + pal.wrap("2;33", "[opt-in]")
         if item["speculative"]:
-            flags += " " + pal.wrap(
-                "35", f"[speculative:{item['speculative']['specType']}]"
-            )
+            flags += " " + pal.spec_badge(item["speculative"]["specType"])
         size = f"  size={item['size_gb']}" if item["size_gb"] else ""
         vram = (
             f"  vram~{item['vram_gb']:g}/{cat.max_vram_gb:g}GB"
@@ -290,7 +366,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
         ctx = f"  ctx={item['contextSize']}" if item["contextSize"] else ""
         meta = pal.wrap("2", f"backend={item['backend']}{size}{vram}{ctx}")
-        print(f"- {pal.wrap('1', item['name'])} {badge}{flags}  {meta}")
+        print(
+            f"- {pal.wrap('1', item['name'])} {pal.state_badge(item['state'])}{flags}  {meta}"
+        )
         print(f"  Description:  {item['description']}")
         if item["speculative"] and item["speculative"]["secondaryModel"]:
             print(f"  Draft model:  {item['speculative']['secondaryModel']}")
@@ -309,19 +387,56 @@ def _cmd_list(args: argparse.Namespace) -> int:
                     f"  Prepare:      run `mise run llm:info -- {item['name']}` for download & setup steps."
                 )
         print()
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    cat = catalog.load_catalog(args.config)
+    upstream_cache: dict[str, str | None] = {}
+
+    def cached_upstream(repo_id: str) -> str | None:
+        if repo_id not in upstream_cache:
+            upstream_cache[repo_id] = catalog.fetch_upstream_revision(repo_id)
+        return upstream_cache[repo_id]
+
+    all_records = [
+        _build_list_record(
+            name,
+            entry,
+            catalog.check_model_ready(
+                entry,
+                probe_lm_studio=args.probe_lm_studio,
+                check_updates=args.check_updates,
+                upstream_lookup=cached_upstream if args.check_updates else None,
+            ),
+            cat.max_vram_gb,
+        )
+        for name, entry in cat.models.items()
+    ]
+    records = [item for item in all_records if _matches_list_filters(item, args)]
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "config": str(args.config),
+                    "port": cat.port,
+                    "librechatPort": cat.librechat_port,
+                    "maxVramGb": cat.max_vram_gb,
+                    "totalModels": len(all_records),
+                    "models": records,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    _render_list_text(cat, records, len(all_records), args)
     return 0
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
     cat = catalog.load_catalog(args.config)
-    if args.model not in cat.models:
-        available = ", ".join(cat.models)
-        print(
-            f"Unknown model '{args.model}'. Available models: {available}",
-            file=sys.stderr,
-        )
-        return 2
-    entry = cat.models[args.model]
+    entry = _require_model(cat, args.model)
     status = catalog.check_model_ready(
         entry, probe_lm_studio=True, check_updates=args.check_updates
     )
@@ -397,39 +512,26 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _cmd_librechat_render(args: argparse.Namespace) -> int:
     cat = catalog.load_catalog(args.config)
-    api_port = cat.port if args.api_port is None else args.api_port
-    if api_port == 0:
-        api_port = 8080
+    api_port = (cat.port if args.api_port is None else args.api_port) or 8080
     lc_port = cat.librechat_port if args.librechat_port is None else args.librechat_port
     if args.all_models:
+        if args.model is not None:
+            _require_model(cat, args.model)
         selected: str | None = args.model
-        if selected is not None and selected not in cat.models:
-            available = ", ".join(cat.models)
-            print(
-                f"Unknown model '{selected}'. Available models: {available}",
-                file=sys.stderr,
-            )
-            return 2
         exposed_models = list(cat.models)
     else:
         selected = args.public_model
         exposed_models = [args.public_model]
-    use_host_net = (
-        args.bridge_host is None and librechat.use_host_network()
-    ) or args.bridge_host == "127.0.0.1"
-    bridge_host = (
-        "127.0.0.1"
-        if use_host_net
-        else (args.bridge_host or "host.containers.internal")
-    )
+
+    network = librechat.resolve_network(args.bridge_host)
     files = librechat.prepare_runtime_files(
         state_dir=args.out_dir,
         models=exposed_models,
         api_port=api_port,
         librechat_port=lc_port,
         selected_model=selected,
-        bridge_host=bridge_host,
-        host_network=use_host_net,
+        bridge_host=network.bridge_host,
+        host_network=network.host_network,
     )
     print(
         json.dumps(
@@ -449,12 +551,11 @@ def _cmd_librechat_render(args: argparse.Namespace) -> int:
 def _select_installed_model(
     cat: catalog.Catalog, *, color_mode: str = "auto"
 ) -> str | None:
-    installed: list[tuple[str, catalog.CatalogEntry, catalog.PreflightResult]] = []
-    for name, entry in cat.models.items():
-        status = catalog.check_model_ready(entry, probe_lm_studio=False)
-        if status.ready:
-            installed.append((name, entry, status))
-
+    installed = [
+        (name, entry, status)
+        for name, entry in cat.models.items()
+        if (status := catalog.check_model_ready(entry, probe_lm_studio=False)).ready
+    ]
     if not installed:
         print(
             "No models are installed locally yet. "
@@ -462,58 +563,44 @@ def _select_installed_model(
             file=sys.stderr,
         )
         return None
-
     last_model = _read_last_model()
     installed_names = [name for name, _, _ in installed]
     default_name = last_model if last_model in installed_names else installed_names[0]
-    pal = _Palette(_use_color(color_mode, stream=sys.stderr))
+    return _prompt_model_choice(
+        installed,
+        max_vram_gb=cat.max_vram_gb,
+        title="Installed Local LLM models:",
+        prompt_prefix="Select a model",
+        color_mode=color_mode,
+        default_name=default_name,
+    )
 
-    print(pal.wrap("1", "Installed Local LLM models:"), file=sys.stderr)
-    for idx, (name, entry, status) in enumerate(installed, start=1):
-        badge = pal.state_badge(status.state)
-        extras = ""
-        if entry.speculative:
-            extras += " " + pal.wrap(
-                "35", f"[speculative:{entry.speculative.spec_type}]"
-            )
-        if name == default_name:
-            extras += " " + pal.wrap("1;36", "[default]")
-        vram = (
-            f", ~{entry.total_vram_gb:g}/{cat.max_vram_gb:g}GB"
-            if entry.vram_gb is not None
-            else ""
-        )
-        meta = pal.wrap("2", f"({entry.backend}{vram})")
-        print(f"  {idx}) {pal.wrap('1', name)} {badge}{extras} {meta}", file=sys.stderr)
 
-    while True:
+def _select_downloadable_model(
+    cat: catalog.Catalog, *, color_mode: str = "auto", include_ready: bool = False
+) -> str | None:
+    candidates: list[tuple[str, catalog.CatalogEntry, catalog.PreflightResult]] = []
+    for name, entry in cat.models.items():
+        if entry.backend == "lm-studio":
+            continue
+        status = catalog.check_model_ready(entry, probe_lm_studio=False)
+        if include_ready or status.state in ("missing", "partial", "update"):
+            candidates.append((name, entry, status))
+    if not candidates:
         print(
-            f"Select a model [1-{len(installed)}] (Enter for {default_name}): ",
-            end="",
-            file=sys.stderr,
-            flush=True,
-        )
-        try:
-            raw = sys.stdin.readline()
-        except KeyboardInterrupt:
-            print("", file=sys.stderr)
-            return None
-        if raw == "":
-            print("", file=sys.stderr)
-            return None
-        choice = raw.strip()
-        if not choice:
-            return default_name
-        if choice.isdecimal():
-            num = int(choice)
-            if 1 <= num <= len(installed):
-                return installed[num - 1][0]
-        if choice in installed_names:
-            return choice
-        print(
-            f"Invalid selection {choice!r}. Enter a number 1-{len(installed)}, a listed model name, or press Enter for {default_name}.",
+            "All downloadable models are already installed and up to date "
+            "(pass --all to re-download one).",
             file=sys.stderr,
         )
+        return None
+    return _prompt_model_choice(
+        candidates,
+        max_vram_gb=cat.max_vram_gb,
+        title="Available models to download:",
+        prompt_prefix="Select a model to download",
+        color_mode=color_mode,
+        show_size=True,
+    )
 
 
 def _run_download_steps(
@@ -549,9 +636,7 @@ def _maybe_download_for_start(
         steps = catalog.extract_download_steps(entry)
     except ValueError:
         return status
-    if not steps:
-        return status
-    if not auto_yes and not sys.stdin.isatty():
+    if not steps or (not auto_yes and not sys.stdin.isatty()):
         return status
 
     pal = _Palette(_use_color(color_mode, stream=sys.stderr))
@@ -566,125 +651,64 @@ def _maybe_download_for_start(
     for step in steps:
         print(f"  $ {shlex.join(step.argv)}", file=sys.stderr)
 
-    if not auto_yes:
-        print(
-            f"Download '{entry.name}' now? [Y/n]: ",
-            end="",
-            file=sys.stderr,
-            flush=True,
-        )
-        try:
-            raw = sys.stdin.readline()
-        except KeyboardInterrupt:
-            print("", file=sys.stderr)
-            return status
-        if raw == "":
-            print("", file=sys.stderr)
-            return status
-        answer = raw.strip().lower()
-        if answer not in ("", "y", "yes"):
-            return status
+    if (
+        not auto_yes
+        and _confirm(f"Download '{entry.name}' now? [Y/n]: ", default=True) is not True
+    ):
+        return status
 
     _run_download_steps(steps, redirect_stdout_to_stderr=True)
     return catalog.check_model_ready(entry, probe_lm_studio=True)
 
 
-def _cmd_start(args: argparse.Namespace) -> int:
-    cat = catalog.load_catalog(args.config)
-    selected_model: str | None = args.model
-    if selected_model is None:
-        selected_model = _select_installed_model(cat, color_mode=args.color)
-        if selected_model is None:
-            return 1
-        args.model = selected_model
-
-    if args.model not in cat.models:
-        available = ", ".join(cat.models)
-        print(
-            f"Unknown model '{args.model}'. Available models: {available}",
-            file=sys.stderr,
-        )
-        return 2
-
-    entry = cat.models[args.model]
-    status = catalog.check_model_ready(entry, probe_lm_studio=True)
-    if not status.ready:
-        status = _maybe_download_for_start(
-            entry,
-            status,
-            auto_yes=args.yes,
-            no_download=args.no_download,
-            color_mode=args.color,
-        )
-    if not status.ready:
-        print(catalog.format_prepare_help(entry, status), file=sys.stderr, end="")
-        return 1
-
-    _save_last_model(args.model)
-
-    compose_cmd: list[str] | None = None
-    if args.with_librechat:
-        compose_cmd = librechat.detect_compose_command()
-        if compose_cmd is None:
-            print(
-                "Podman Compose or Docker Compose is required for --with-librechat.",
-                file=sys.stderr,
-            )
-            return 1
-        compose_ok, compose_msg = librechat.check_compose_ready(compose_cmd)
-        if not compose_ok:
-            print(compose_msg, file=sys.stderr)
-            return 1
-
-    if args.all_models:
-        selected_names = [args.model]
-        for other_name, other_entry in cat.models.items():
-            if other_name == args.model:
-                continue
-            other_status = catalog.check_model_ready(other_entry, probe_lm_studio=False)
-            if (
-                other_entry.backend == "lm-studio"
-                or other_status.resolved_executable is not None
-            ):
-                selected_names.append(other_name)
-        public_alias: str | None = None
-        active_public_model = args.model
-        exposed_models = selected_names
-    else:
-        selected_names = [args.model]
-        public_alias = args.public_model
-        active_public_model = args.public_model
-        exposed_models = [args.public_model]
-
-    server_config = catalog.to_server_config(
-        cat,
-        model_names=selected_names,
-        public_alias=public_alias,
-        port_override=args.port,
-    )
-    use_host_net = False
-    bridge_host: str | None = None
-    if args.with_librechat and compose_cmd is not None:
-        use_host_net = (
-            args.bridge_host is None and librechat.use_host_network()
-        ) or args.bridge_host == "127.0.0.1"
-        bridge_host = (
-            "127.0.0.1"
-            if use_host_net
-            else (
-                args.bridge_host
-                if args.bridge_host is not None
-                else librechat.default_bridge_host(compose_cmd)
-            )
-        )
-        allowed_hosts = list(librechat.CONTAINER_BRIDGE_HOSTS)
+def _resolve_exposed_models(
+    cat: catalog.Catalog,
+    model_name: str,
+    *,
+    all_models: bool,
+    public_model: str,
+) -> tuple[list[str], str | None, str, list[str]]:
+    if not all_models:
+        return [model_name], public_model, public_model, [public_model]
+    selected_names = [model_name]
+    for other_name, other_entry in cat.models.items():
+        if other_name == model_name:
+            continue
+        other_status = catalog.check_model_ready(other_entry, probe_lm_studio=False)
         if (
-            bridge_host not in ("127.0.0.1", "localhost")
-            and bridge_host not in allowed_hosts
+            other_entry.backend == "lm-studio"
+            or other_status.resolved_executable is not None
         ):
-            allowed_hosts.append(bridge_host)
-        server_config["allowedHosts"] = allowed_hosts
+            selected_names.append(other_name)
+    return selected_names, None, model_name, selected_names
 
+
+def _prepare_librechat_runtime(args: argparse.Namespace) -> list[str] | None:
+    if not args.with_librechat:
+        return None
+    compose_cmd = librechat.detect_compose_command()
+    if compose_cmd is None:
+        raise _CliError(
+            "Podman Compose or Docker Compose is required for --with-librechat."
+        )
+    compose_ok, compose_msg = librechat.check_compose_ready(compose_cmd)
+    if not compose_ok:
+        raise _CliError(compose_msg)
+    return compose_cmd
+
+
+def _run_server_loop(
+    server_config: dict[str, Any],
+    *,
+    profile_name: str,
+    active_public_model: str,
+    exposed_models: list[str],
+    no_preload: bool,
+    compose_cmd: list[str] | None,
+    lc_network: librechat.LibreChatNetwork | None,
+    lc_port: int,
+    state_dir: Path,
+) -> int:
     stopped = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopped.set())
@@ -710,32 +734,24 @@ def _cmd_start(args: argparse.Namespace) -> int:
             ready = _read_ready_line(proc, stopped)
             api_url = str(ready["url"])
             control_socket = str(ready["controlSocket"])
-            backend_pid: int | None = None
-            if not args.no_preload:
-                backend_pid = _preload_model(
-                    control_socket, active_public_model, stopped
-                )
-
+            backend_pid = (
+                None
+                if no_preload
+                else _preload_model(control_socket, active_public_model, stopped)
+            )
             if stopped.is_set():
                 return 0
 
-            if args.with_librechat and compose_cmd is not None:
-                parsed = urlsplit(api_url)
-                actual_port = parsed.port or 8080
-                lc_port = (
-                    cat.librechat_port
-                    if args.librechat_port is None
-                    else args.librechat_port
-                )
+            if compose_cmd is not None and lc_network is not None:
+                actual_port = urlsplit(api_url).port or 8080
                 lc_files = librechat.prepare_runtime_files(
-                    state_dir=args.state_dir,
+                    state_dir=state_dir,
                     models=exposed_models,
                     api_port=actual_port,
                     librechat_port=lc_port,
                     selected_model=active_public_model,
-                    bridge_host=bridge_host
-                    or librechat.default_bridge_host(compose_cmd),
-                    host_network=use_host_net,
+                    bridge_host=lc_network.bridge_host,
+                    host_network=lc_network.host_network,
                 )
                 if stopped.is_set():
                     return 0
@@ -746,7 +762,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
                 json.dumps(
                     {
                         "model": active_public_model,
-                        "profile": args.model,
+                        "profile": profile_name,
                         "pid": backend_pid,
                         "api": api_url,
                         "controlSocket": control_socket,
@@ -787,6 +803,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
             if proc.returncode not in (0, None):
                 shutdown_exit = proc.returncode
                 shutdown_stderr = (stderr_out or "").strip()
+
     if not had_error and shutdown_exit != 0:
         if shutdown_stderr:
             print(shutdown_stderr, file=sys.stderr)
@@ -794,91 +811,78 @@ def _cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
-def _select_downloadable_model(
-    cat: catalog.Catalog, *, color_mode: str = "auto", include_ready: bool = False
-) -> str | None:
-    candidates: list[tuple[str, catalog.CatalogEntry, catalog.PreflightResult]] = []
-    for name, entry in cat.models.items():
-        if entry.backend == "lm-studio":
-            continue
-        status = catalog.check_model_ready(entry, probe_lm_studio=False)
-        if include_ready or status.state in ("missing", "partial", "update"):
-            candidates.append((name, entry, status))
+def _cmd_start(args: argparse.Namespace) -> int:
+    cat = catalog.load_catalog(args.config)
+    model_name = (
+        _select_installed_model(cat, color_mode=args.color)
+        if args.model is None
+        else args.model
+    )
+    if model_name is None:
+        return 1
+    entry = _require_model(cat, model_name)
 
-    if not candidates:
-        print(
-            "All downloadable models are already installed and up to date "
-            "(pass --all to re-download one).",
-            file=sys.stderr,
+    status = catalog.check_model_ready(entry, probe_lm_studio=True)
+    if not status.ready:
+        status = _maybe_download_for_start(
+            entry,
+            status,
+            auto_yes=args.yes,
+            no_download=args.no_download,
+            color_mode=args.color,
         )
-        return None
+    if not status.ready:
+        print(catalog.format_prepare_help(entry, status), file=sys.stderr, end="")
+        return 1
 
-    pal = _Palette(_use_color(color_mode, stream=sys.stderr))
-    names = [name for name, _, _ in candidates]
-    print(pal.wrap("1", "Available models to download:"), file=sys.stderr)
-    for idx, (name, entry, status) in enumerate(candidates, start=1):
-        badge = pal.state_badge(status.state)
-        extras = ""
-        if entry.speculative:
-            extras += " " + pal.wrap(
-                "35", f"[speculative:{entry.speculative.spec_type}]"
-            )
-        size = f", {entry.size_gb}" if entry.size_gb else ""
-        vram = (
-            f", ~{entry.total_vram_gb:g}/{cat.max_vram_gb:g}GB"
-            if entry.vram_gb is not None
-            else ""
-        )
-        meta = pal.wrap("2", f"({entry.backend}{size}{vram})")
-        print(f"  {idx}) {pal.wrap('1', name)} {badge}{extras} {meta}", file=sys.stderr)
+    _save_last_model(model_name)
+    compose_cmd = _prepare_librechat_runtime(args)
 
-    while True:
-        print(
-            f"Select a model to download [1-{len(candidates)}]: ",
-            end="",
-            file=sys.stderr,
-            flush=True,
+    selected_names, public_alias, active_public_model, exposed_models = (
+        _resolve_exposed_models(
+            cat,
+            model_name,
+            all_models=args.all_models,
+            public_model=args.public_model,
         )
-        try:
-            raw = sys.stdin.readline()
-        except KeyboardInterrupt:
-            print("", file=sys.stderr)
-            return None
-        if raw == "":
-            print("", file=sys.stderr)
-            return None
-        choice = raw.strip()
-        if choice.isdecimal():
-            num = int(choice)
-            if 1 <= num <= len(candidates):
-                return candidates[num - 1][0]
-        if choice in names:
-            return choice
-        print(
-            f"Invalid selection {choice!r}. Enter a number 1-{len(candidates)} or a listed model name.",
-            file=sys.stderr,
+    )
+    server_config = catalog.to_server_config(
+        cat,
+        model_names=selected_names,
+        public_alias=public_alias,
+        port_override=args.port,
+    )
+    lc_network: librechat.LibreChatNetwork | None = None
+    if compose_cmd is not None:
+        lc_network = librechat.resolve_network(
+            args.bridge_host, compose_cmd=compose_cmd
         )
+        server_config["allowedHosts"] = list(lc_network.allowed_hosts)
+
+    lc_port = cat.librechat_port if args.librechat_port is None else args.librechat_port
+    return _run_server_loop(
+        server_config,
+        profile_name=model_name,
+        active_public_model=active_public_model,
+        exposed_models=exposed_models,
+        no_preload=args.no_preload,
+        compose_cmd=compose_cmd,
+        lc_network=lc_network,
+        lc_port=lc_port,
+        state_dir=args.state_dir,
+    )
 
 
 def _cmd_download(args: argparse.Namespace) -> int:
     cat = catalog.load_catalog(args.config)
-    selected: str | None = args.model
+    selected = (
+        _select_downloadable_model(cat, color_mode=args.color, include_ready=args.all)
+        if args.model is None
+        else args.model
+    )
     if selected is None:
-        selected = _select_downloadable_model(
-            cat, color_mode=args.color, include_ready=args.all
-        )
-        if selected is None:
-            return 1
-
-    if selected not in cat.models:
-        available = ", ".join(cat.models)
-        print(
-            f"Unknown model '{selected}'. Available models: {available}",
-            file=sys.stderr,
-        )
-        return 2
-
-    entry = cat.models[selected]
+        return 1
+    entry = _require_model(cat, selected)
     steps = catalog.extract_download_steps(entry)
     if not steps:
         print(
@@ -909,13 +913,10 @@ def _cmd_download(args: argparse.Namespace) -> int:
         print(f"  $ {cmd}", file=sys.stderr)
 
     if not args.yes:
-        print("Proceed with download? [y/N]: ", end="", file=sys.stderr, flush=True)
-        try:
-            answer = sys.stdin.readline().strip().lower()
-        except KeyboardInterrupt:
-            print("", file=sys.stderr)
+        decision = _confirm("Proceed with download? [y/N]: ", default=False)
+        if decision is None:
             return 130
-        if answer not in ("y", "yes"):
+        if not decision:
             print("Download cancelled.", file=sys.stderr)
             return 1
 
@@ -944,6 +945,36 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_config_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=catalog.DEFAULT_CATALOG,
+        help="Path to models.yaml",
+    )
+
+
+def _add_color_arg(
+    parser: argparse.ArgumentParser,
+    help_text: str = "Colorize terminal output (default: auto)",
+) -> None:
+    parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help=help_text,
+    )
+
+
+def _add_exposure_args(
+    parser: argparse.ArgumentParser, *, public_help: str, all_help: str
+) -> None:
+    parser.add_argument(
+        "--public-model", default=DEFAULT_PUBLIC_MODEL, help=public_help
+    )
+    parser.add_argument("--all-models", action="store_true", help=all_help)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-llm",
@@ -954,12 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_cmd = sub.add_parser(
         "list", help="List configured models, how they work, and local readiness."
     )
-    list_cmd.add_argument(
-        "--config",
-        type=Path,
-        default=catalog.DEFAULT_CATALOG,
-        help="Path to models.yaml",
-    )
+    _add_config_arg(list_cmd)
     list_cmd.add_argument(
         "--prepare",
         action="store_true",
@@ -1004,12 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Check Hugging Face Hub for newer upstream revisions on downloaded models",
     )
-    list_cmd.add_argument(
-        "--color",
-        choices=["auto", "always", "never"],
-        default="auto",
-        help="Colorize terminal output (default: auto)",
-    )
+    _add_color_arg(list_cmd)
     list_cmd.add_argument("--json", action="store_true", help="Output JSON")
 
     info_cmd = sub.add_parser(
@@ -1017,23 +1038,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show detailed config, status, and download/prep steps for one model.",
     )
     info_cmd.add_argument("model", help="Configured model alias from models.yaml")
-    info_cmd.add_argument(
-        "--config",
-        type=Path,
-        default=catalog.DEFAULT_CATALOG,
-        help="Path to models.yaml",
-    )
+    _add_config_arg(info_cmd)
     info_cmd.add_argument(
         "--check-updates",
         action="store_true",
         help="Check Hugging Face Hub for newer upstream revisions",
     )
-    info_cmd.add_argument(
-        "--color",
-        choices=["auto", "always", "never"],
-        default="auto",
-        help="Colorize terminal output (default: auto)",
-    )
+    _add_color_arg(info_cmd)
     info_cmd.add_argument("--json", action="store_true", help="Output JSON")
 
     start_cmd = sub.add_parser(
@@ -1057,18 +1068,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Never offer to download missing models; print manual instructions and exit",
     )
-    start_cmd.add_argument(
-        "--color",
-        choices=["auto", "always", "never"],
-        default="auto",
-        help="Colorize interactive picker output (default: auto)",
-    )
-    start_cmd.add_argument(
-        "--config",
-        type=Path,
-        default=catalog.DEFAULT_CATALOG,
-        help="Path to models.yaml",
-    )
+    _add_color_arg(start_cmd, "Colorize interactive picker output (default: auto)")
+    _add_config_arg(start_cmd)
     start_cmd.add_argument(
         "--port", type=int, default=None, help="Override OpenAI API loopback port"
     )
@@ -1094,15 +1095,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Container-to-host hostname for LibreChat (auto: host.containers.internal for Podman, host.docker.internal for Docker)",
     )
-    start_cmd.add_argument(
-        "--public-model",
-        default=DEFAULT_PUBLIC_MODEL,
-        help="Stable public model name exposed to LibreChat and API clients (default: local-llm)",
-    )
-    start_cmd.add_argument(
-        "--all-models",
-        action="store_true",
-        help="Expose all resolvable catalog profile names on /v1/models instead of the single decoupled alias",
+    _add_exposure_args(
+        start_cmd,
+        public_help="Stable public model name exposed to LibreChat and API clients (default: local-llm)",
+        all_help="Expose all resolvable catalog profile names on /v1/models instead of the single decoupled alias",
     )
     start_cmd.add_argument(
         "--no-preload",
@@ -1120,12 +1116,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Configured model alias to download (omit to pick interactively)",
     )
-    download_cmd.add_argument(
-        "--config",
-        type=Path,
-        default=catalog.DEFAULT_CATALOG,
-        help="Path to models.yaml",
-    )
+    _add_config_arg(download_cmd)
     download_cmd.add_argument(
         "-y",
         "--yes",
@@ -1142,12 +1133,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include already-installed models in the interactive download picker",
     )
-    download_cmd.add_argument(
-        "--color",
-        choices=["auto", "always", "never"],
-        default="auto",
-        help="Colorize terminal output (default: auto)",
-    )
+    _add_color_arg(download_cmd)
 
     stop_cmd = sub.add_parser(
         "stop", help="Stop/unload the active backend via its control socket."
@@ -1162,21 +1148,11 @@ def build_parser() -> argparse.ArgumentParser:
         "render",
         help="Generate librechat.yaml, compose.yaml, and private .env without launching.",
     )
-    render_cmd.add_argument(
-        "--config",
-        type=Path,
-        default=catalog.DEFAULT_CATALOG,
-        help="Path to models.yaml",
-    )
-    render_cmd.add_argument(
-        "--public-model",
-        default=DEFAULT_PUBLIC_MODEL,
-        help="Stable public model name exposed to LibreChat (default: local-llm)",
-    )
-    render_cmd.add_argument(
-        "--all-models",
-        action="store_true",
-        help="Expose all catalog profile names instead of the single decoupled alias",
+    _add_config_arg(render_cmd)
+    _add_exposure_args(
+        render_cmd,
+        public_help="Stable public model name exposed to LibreChat (default: local-llm)",
+        all_help="Expose all catalog profile names instead of the single decoupled alias",
     )
     render_cmd.add_argument(
         "--model",
@@ -1207,23 +1183,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    handlers: dict[tuple[str, str | None], Callable[[argparse.Namespace], int]] = {
+        ("list", None): _cmd_list,
+        ("info", None): _cmd_info,
+        ("start", None): _cmd_start,
+        ("download", None): _cmd_download,
+        ("stop", None): _cmd_stop,
+        ("librechat", "render"): _cmd_librechat_render,
+    }
+    handler = handlers.get((args.command, getattr(args, "librechat_command", None)))
+    if handler is None:
+        return 1
     try:
-        if args.command == "list":
-            return _cmd_list(args)
-        if args.command == "info":
-            return _cmd_info(args)
-        if args.command == "start":
-            return _cmd_start(args)
-        if args.command == "download":
-            return _cmd_download(args)
-        if args.command == "stop":
-            return _cmd_stop(args)
-        if args.command == "librechat" and args.librechat_command == "render":
-            return _cmd_librechat_render(args)
+        return handler(args)
+    except _CliError as exc:
+        print(exc, file=sys.stderr)
+        return exc.exit_code
     except (ValueError, OSError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         return 1
-    return 1
 
 
 if __name__ == "__main__":
