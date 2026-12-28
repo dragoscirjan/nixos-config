@@ -47,9 +47,42 @@ def copy_bundle(args):
     shutil.copytree(args[-2], args[-1])
 
 
+REF = "app/com.symless.synergy/x86_64/master"
+COMMIT = "a" * 64
+
+
+def ostree(args):
+    repo = Path(args[0].removeprefix("--repo="))
+    if args[1] == "init":
+        repo.mkdir()
+    elif args[1:] == ["rev-parse", REF]:
+        print((repo / "commit").read_text())
+    else:
+        raise SystemExit("Unexpected OSTree command")
+
+
 def package_manager(tool, args):
+    installed = ROOT / "installed"
+    failure = os.getenv("FLATPAK_FAILURE")
+    if tool == "flatpak" and args == ["info", "--system", "--show-commit", REF]:
+        if not installed.exists():
+            raise SystemExit(1)
+        print(installed.read_text())
+        return
     if Path(args[-1]).read_bytes() != ARTIFACT:
         raise SystemExit("No downloaded package")
+    if tool == "flatpak":
+        if args[0] == "build-import-bundle":
+            if failure == "import":
+                raise SystemExit("Invalid bundle")
+            (Path(args[-2]) / "commit").write_text(COMMIT)
+            return
+        if failure == "install" or (
+            installed.exists() and installed.read_text() == COMMIT
+        ):
+            raise SystemExit("Failed to install bundle: already installed")
+        if failure != "wrong-commit":
+            installed.write_text(COMMIT)
     with (ROOT / "transactions").open("a", encoding="utf-8") as transactions:
         transactions.write(json.dumps([tool, *args[:-1]]) + "\n")
 
@@ -64,6 +97,8 @@ def main():
         disk_image(args)
     elif tool == "cp":
         copy_bundle(args)
+    elif tool == "ostree":
+        ostree(args)
     elif tool == "sudo":
         package_manager(args[0], args[1:])
     elif tool in {"apt-get", "rpm", "flatpak"}:

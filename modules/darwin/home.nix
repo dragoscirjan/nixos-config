@@ -24,12 +24,6 @@ let
     krunkit = { meta.platforms = [ ]; };
   };
 
-  # gdscript-formatter 0.28.0 builds cleanly on Darwin, but its cli_tests.rs
-  # integration test fails in nixpkgs checkPhase with NotFound for the binary.
-  darwinGdscriptFormatter = pkgs.gdscript-formatter.overrideAttrs (_: {
-    doCheck = false;
-  });
-
   ideBasic = import ../templates/app/ide-basic.nix { inherit pkgs config; isHomeManager = true; };
   aiLlmBasic = import ../templates/app/ai-llm-basic.nix { inherit pkgs lib config; isHomeManager = true; };
   # Install Fish from this package list without enabling Home Manager's Fish
@@ -73,8 +67,7 @@ in
   # - godot: uncached C++ source build on Darwin; newer native Godot.app
   #   installed declaratively via modules/darwin/casks.nix instead.
   # - podman: replaced below by darwinPodman (omits broken krunkit/gfxstream dep).
-  # - gdscript-formatter: replaced below by darwinGdscriptFormatter (skips broken cli_tests.rs).
-  home.packages = dropByName [ "codeium" "blender" "wezterm" "godot" "podman" "gdscript-formatter" ] (
+  home.packages = dropByName [ "codeium" "blender" "wezterm" "godot" "podman" ] (
     (import ../common/git.nix { inherit pkgs; })
     ++ (availableHere (import ../common/common.nix { inherit pkgs; }))
     ++ (import ../common/fonts.nix { inherit pkgs; })
@@ -97,7 +90,6 @@ in
   # Darwin-specific package overrides + native Apple Silicon Podman helpers.
   ++ [
     darwinPodman
-    darwinGdscriptFormatter
     pkgs.gvproxy
     pkgs.vfkit
   ];

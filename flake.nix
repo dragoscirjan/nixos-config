@@ -67,7 +67,7 @@
       };
       elegantGrubThemeSource = inputs.elegant-grub2-themes.packages.${linuxSystem}.default;
       installSynergy = pkgs: pkgs.writeShellScriptBin "install-synergy" ''
-        export PATH="${pkgs.curl}/bin:${pkgs.coreutils}/bin:$PATH"
+        export PATH="${pkgs.lib.makeBinPath ([ pkgs.curl pkgs.coreutils ] ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.ostree)}:$PATH"
         exec ${pkgs.bash}/bin/bash ${./install-synergy.sh} ${nixpkgs.lib.escapeShellArg synergyVersion} "$@"
       '';
     in

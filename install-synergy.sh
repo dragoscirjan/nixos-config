@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reinstall the requested Symless release. macOS uses the Apple Silicon DMG;
+# Install the requested Symless release. macOS uses the Apple Silicon DMG;
 # Linux uses the x86_64 DEB, RPM, or Flatpak published by Symless.
 # Usage: ./install-synergy.sh VERSION [--flatpak]
 set -euo pipefail
@@ -89,13 +89,36 @@ as_root() {
     fi
 }
 
+install_flatpak() {
+    local bundle=$1 repo="$work_dir/repo" ref=app/com.symless.synergy/x86_64/master
+    local expected installed
+
+    # Synergy bundles do not reliably expose a version. Compare the exact
+    # commits before asking Flatpak to modify the system installation.
+    ostree --repo="$repo" init --mode=archive
+    flatpak build-import-bundle --no-update-summary "$repo" "$bundle"
+    expected=$(ostree --repo="$repo" rev-parse "$ref")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || error "Invalid Synergy bundle commit."
+
+    if installed=$(flatpak info --system --show-commit "$ref" 2>/dev/null) &&
+        [[ "$installed" == "$expected" ]]; then
+        info "The requested Synergy Flatpak is already installed."
+        return
+    fi
+
+    # A bundle install updates an existing ref. Do not uninstall it first.
+    as_root flatpak install --system --noninteractive --bundle "$bundle"
+    installed=$(flatpak info --system --show-commit "$ref")
+    [[ "$installed" == "$expected" ]] || error "Synergy Flatpak commit verification failed."
+}
+
 install_linux() {
     local platform=$1 build=$2 suffix=$3 dest="$work_dir/synergy.$3"
     fetch_package "$platform" "synergy-$version-linux-$build-x86_64.$suffix" "$dest"
     case "$suffix" in
         deb) as_root apt-get install -y --reinstall --allow-downgrades "$dest" ;;
         rpm) as_root rpm -U --replacepkgs --oldpackage "$dest" ;;
-        flatpak) as_root flatpak install --system --noninteractive --bundle --reinstall "$dest" ;;
+        flatpak) install_flatpak "$dest" ;;
     esac
 }
 

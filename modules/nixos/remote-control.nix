@@ -24,7 +24,7 @@
     partOf = [ "sysinit-reactivation.target" ];
     after = [ "network-online.target" "flatpak-install.service" ];
     wants = [ "network-online.target" "flatpak-install.service" ];
-    path = [ pkgs.coreutils pkgs.curl pkgs.flatpak ];
+    path = [ pkgs.coreutils pkgs.curl pkgs.flatpak pkgs.ostree ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

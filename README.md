@@ -100,10 +100,10 @@ sudo nixos-rebuild switch --flake ~/.config/nixos#$(hostname)
 
 ## Synergy on macOS and Linux
 
-Set `synergyVersion` in `flake.nix`. The shared installer downloads that exact release using a guest token from the vendor. It reinstalls on every run, even if the same version is already present. No vendor login is needed for the download. If the vendor does not publish the requested package, installation fails instead of selecting another release.
+Set `synergyVersion` in `flake.nix`. The shared installer downloads that exact release using a guest token from the vendor. For Flatpak, it compares the downloaded bundle’s commit with the installed system app and skips an exact match. Other formats reinstall on each run. No vendor login is needed for the download. If the vendor does not publish the requested package, installation fails instead of selecting another release.
 
 - **Apple Silicon macOS:** Quit Synergy before rebuilding. On `mac-m1` and `mac-m5`, Home Manager replaces `/Applications/Synergy.app` on each activation. A download or copy failure leaves the existing app in place.
-- **x86_64 NixOS:** On `tw-nixos` and `vm-nixos`, `synergy-install.service` reinstalls the system Flatpak on boot and when switching configurations. To diagnose a failure, run `journalctl -u synergy-install.service -b --no-pager`.
+- **x86_64 NixOS:** On `tw-nixos` and `vm-nixos`, `synergy-install.service` checks the system Flatpak on boot and during activation, including `test`. To diagnose a failure, run `journalctl -u synergy-install.service -b --no-pager`.
 - **Other x86_64 Linux:** From the repo root, run `nix run .#install-synergy`. Ubuntu 22.04/24.04/26.04 and Debian 12/13 use the vendor DEB. Fedora 42–44 uses the vendor RPM and requires its runtime dependencies to be installed. Arch uses the vendor Flatpak and requires Flatpak to be installed. On other distributions with Flatpak, run `nix run .#install-synergy -- --flatpak`.
 
 ## Synergy on NixOS
@@ -116,7 +116,7 @@ After applying your host rebuild, close and reopen Synergy. If the version has n
 journalctl -u synergy-install.service -b --no-pager
 ```
 
-Download and installation errors fail this service instead of reporting success. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
+The installer inspects the bundle in a temporary OSTree repository before changing the system app. It installs a missing or different commit without first uninstalling Synergy, then verifies the installed commit. Download, bundle inspection, installation, and verification errors fail the service. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
 
 ## Local LLM Server, Speculative Decoding & LibreChat
 
