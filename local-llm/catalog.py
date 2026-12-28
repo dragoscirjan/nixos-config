@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -176,9 +177,13 @@ def _optional_number(
     value = mapping.get(key)
     if value is None:
         return None
-    if type(value) not in (int, float) or float(value) < minimum:
+    if (
+        type(value) not in (int, float)
+        or not math.isfinite(float(value))
+        or float(value) < minimum
+    ):
         raise ValueError(
-            f"Model '{model_name}' field '{key}' must be a number >= {minimum}."
+            f"Model '{model_name}' field '{key}' must be a finite number >= {minimum}."
         )
     return float(value)
 
@@ -257,8 +262,12 @@ def load_catalog(path: Path) -> Catalog:
         raise ValueError(
             "Catalog 'librechatPort' must be an integer between 0 and 65535."
         )
-    if type(max_vram_raw) not in (int, float) or float(max_vram_raw) <= 0:
-        raise ValueError("Catalog 'maxVramGb' must be a positive number.")
+    if (
+        type(max_vram_raw) not in (int, float)
+        or not math.isfinite(float(max_vram_raw))
+        or float(max_vram_raw) <= 0
+    ):
+        raise ValueError("Catalog 'maxVramGb' must be a finite positive number.")
     max_vram_gb = float(max_vram_raw)
 
     raw_models = raw_data.get("models")
@@ -451,19 +460,21 @@ def fetch_upstream_revision(repo_id: str, *, timeout: float = 5.0) -> str | None
     return None
 
 
-def _check_gguf_shards(artifact: Path) -> tuple[bool, list[str]]:
+def _check_gguf_shards(
+    artifact: Path, *, label: str = "GGUF"
+) -> tuple[bool, list[str]]:
     """Verify single or split GGUF files; return (any_artifact_present, missing_items)."""
     match = SHARD_RE.match(artifact.name)
     if not match:
         if artifact.is_file():
             return True, []
-        return False, [f"GGUF artifact not found: {artifact}"]
+        return False, [f"{label} artifact not found: {artifact}"]
     prefix = match.group("prefix")
     total = int(match.group("total"))
     if total < 1 or total > 256:
         if artifact.is_file():
             return True, []
-        return False, [f"GGUF artifact not found: {artifact}"]
+        return False, [f"{label} artifact not found: {artifact}"]
     present = 0
     missing: list[str] = []
     for idx in range(1, total + 1):
@@ -471,8 +482,47 @@ def _check_gguf_shards(artifact: Path) -> tuple[bool, list[str]]:
         if shard.is_file():
             present += 1
         else:
-            missing.append(f"GGUF shard {idx}/{total} not found: {shard}")
+            missing.append(f"{label} shard {idx}/{total} not found: {shard}")
     return present > 0, missing
+
+
+def _check_mlx_checkpoint(path: Path, *, label: str) -> tuple[bool, list[str]]:
+    """Verify an MLX checkpoint directory has config.json and its weight files."""
+    if not path.is_dir() or not (path / "config.json").is_file():
+        return False, [f"{label} (with config.json) not found: {path}"]
+
+    index_file = path / "model.safetensors.index.json"
+    if index_file.is_file():
+        try:
+            index_data = json.loads(index_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True, [f"{label} has unreadable weight index: {index_file}"]
+        weight_map = (
+            index_data.get("weight_map") if isinstance(index_data, dict) else None
+        )
+        if not isinstance(weight_map, dict) or not weight_map:
+            return True, [
+                f"{label} weight index has no weight_map entries: {index_file}"
+            ]
+        referenced = sorted(
+            {val for val in weight_map.values() if isinstance(val, str)}
+        )
+        if not referenced:
+            return True, [f"{label} weight index lists no weight files: {index_file}"]
+        missing: list[str] = []
+        root_resolved = path.resolve()
+        for rel_name in referenced:
+            candidate = (path / rel_name).resolve()
+            if not candidate.is_relative_to(root_resolved) or not candidate.is_file():
+                missing.append(f"{label} weight file missing: {path / rel_name}")
+        return True, missing
+
+    has_weight = any(path.glob("*.safetensors")) or any(path.glob("*.npz"))
+    if not has_weight:
+        return True, [
+            f"{label} is missing weight files (*.safetensors or *.npz): {path}"
+        ]
+    return True, []
 
 
 def check_model_ready(
@@ -505,8 +555,10 @@ def check_model_ready(
         missing.extend(shard_missing)
         if entry.speculative and entry.speculative.draft_artifact:
             draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
-            if not draft_path.is_file():
-                missing.append(f"Speculative draft GGUF not found: {draft_path}")
+            _, draft_missing = _check_gguf_shards(
+                draft_path, label="Speculative draft GGUF"
+            )
+            missing.extend(draft_missing)
 
     elif entry.backend == "ollama":
         if (
@@ -550,18 +602,16 @@ def check_model_ready(
                 f"MLX-LM Python executable not found: {expand_template(entry.executable, env)}"
             )
         resolved_path = Path(expand_template(entry.artifact, env))
-        if resolved_path.is_dir() and (resolved_path / "config.json").is_file():
-            has_weights = True
-        else:
-            missing.append(
-                f"Local MLX checkpoint directory (with config.json) not found: {resolved_path}"
-            )
+        has_weights, mlx_missing = _check_mlx_checkpoint(
+            resolved_path, label="Local MLX checkpoint directory"
+        )
+        missing.extend(mlx_missing)
         if entry.speculative and entry.speculative.draft_artifact:
             draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
-            if not draft_path.is_dir() or not (draft_path / "config.json").is_file():
-                missing.append(
-                    f"Local MLX speculative draft directory (with config.json) not found: {draft_path}"
-                )
+            _, draft_mlx_missing = _check_mlx_checkpoint(
+                draft_path, label="Local MLX speculative draft directory"
+            )
+            missing.extend(draft_mlx_missing)
 
     elif entry.backend == "lm-studio":
         if (

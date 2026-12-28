@@ -153,7 +153,8 @@ class CatalogTests(unittest.TestCase):
         )
         self.assertTrue(catalog.check_model_ready(ollama_entry, env={}).ready)
 
-        # MLX directory without config.json fails; with config.json passes.
+        # MLX directory without config.json fails; config.json without weights is partial;
+        # adding weights passes; weight index referencing missing shard fails.
         mlx_dir = directory / "mlx-model"
         mlx_dir.mkdir()
         mlx_entry = catalog.CatalogEntry(
@@ -168,6 +169,29 @@ class CatalogTests(unittest.TestCase):
         )
         self.assertFalse(catalog.check_model_ready(mlx_entry, env={}).ready)
         (mlx_dir / "config.json").write_text("{}", encoding="utf-8")
+        no_weights = catalog.check_model_ready(mlx_entry, env={})
+        self.assertFalse(no_weights.ready)
+        self.assertEqual(no_weights.state, "partial")
+        (mlx_dir / "model.safetensors").write_bytes(b"MLX")
+        self.assertTrue(catalog.check_model_ready(mlx_entry, env={}).ready)
+        (mlx_dir / "model.safetensors.index.json").write_text(
+            json.dumps(
+                {
+                    "weight_map": {
+                        "layer.0": "model-00001-of-00002.safetensors",
+                        "layer.1": "model-00002-of-00002.safetensors",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (mlx_dir / "model-00001-of-00002.safetensors").write_bytes(b"SHARD1")
+        missing_idx_shard = catalog.check_model_ready(mlx_entry, env={})
+        self.assertFalse(missing_idx_shard.ready)
+        self.assertTrue(
+            any("00002-of-00002" in item for item in missing_idx_shard.missing)
+        )
+        (mlx_dir / "model-00002-of-00002.safetensors").write_bytes(b"SHARD2")
         self.assertTrue(catalog.check_model_ready(mlx_entry, env={}).ready)
 
     def test_preflight_probes_attached_lm_studio_inventory(self) -> None:
@@ -592,6 +616,62 @@ models:
         cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
         _, profiles = server.read_config(cfg_file)
         self.assertIn("rel-model", profiles)
+
+    def test_catalog_rejects_non_finite_vram_and_checks_split_draft_shards(
+        self,
+    ) -> None:
+        import catalog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for label, bad_json in (
+            (
+                "nan-vram",
+                '{"port":8080,"maxVramGb":110,"models":{"m":{"backend":"llama.cpp","executable":"llama-server","artifact":"/tmp/a.gguf","contextSize":2048,"vram_gb":NaN,"description":"d","how_it_works":"h","prepare":"p"}}}',
+            ),
+            (
+                "inf-max",
+                '{"port":8080,"maxVramGb":Infinity,"models":{"m":{"backend":"llama.cpp","executable":"llama-server","artifact":"/tmp/a.gguf","contextSize":2048,"vram_gb":10,"description":"d","how_it_works":"h","prepare":"p"}}}',
+            ),
+            (
+                "nan-draft",
+                '{"port":8080,"maxVramGb":110,"models":{"m":{"backend":"llama.cpp","executable":"llama-server","artifact":"/tmp/a.gguf","contextSize":2048,"vram_gb":10,"speculative":{"specType":"draft-simple","draftArtifact":"/tmp/d.gguf","draftVramGb":NaN},"description":"d","how_it_works":"h","prepare":"p"}}}',
+            ),
+        ):
+            bad_file = directory / f"{label}.json"
+            bad_file.write_text(bad_json, encoding="utf-8")
+            with self.assertRaises(ValueError, msg=f"Expected rejection for {label}"):
+                catalog.load_catalog(bad_file)
+
+        # Split draft GGUF must require all shards, not just shard 1.
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        target = directory / "target.gguf"
+        target.write_bytes(b"GGUF")
+        draft1 = directory / "draft-00001-of-00002.gguf"
+        draft1.write_bytes(b"DRAFT1")
+        entry = catalog.CatalogEntry(
+            name="split-draft",
+            backend="llama.cpp",
+            description="Split draft test",
+            how_it_works="llama.cpp",
+            prepare="download",
+            executable=str(fake_bin),
+            artifact=str(target),
+            context_size=2048,
+            speculative=catalog.SpeculativeConfig(
+                spec_type="draft-simple",
+                draft_artifact=str(draft1),
+                draft_vram_gb=2.0,
+            ),
+        )
+        incomplete = catalog.check_model_ready(entry, env={})
+        self.assertFalse(incomplete.ready)
+        self.assertEqual(incomplete.state, "partial")
+        self.assertTrue(any("00002-of-00002" in item for item in incomplete.missing))
+
+        (directory / "draft-00002-of-00002.gguf").write_bytes(b"DRAFT2")
+        self.assertTrue(catalog.check_model_ready(entry, env={}).ready)
 
 
 if __name__ == "__main__":

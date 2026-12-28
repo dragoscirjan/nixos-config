@@ -662,8 +662,28 @@ def _cmd_start(args: argparse.Namespace) -> int:
         public_alias=public_alias,
         port_override=args.port,
     )
-    if args.with_librechat:
-        server_config["allowedHosts"] = list(librechat.CONTAINER_BRIDGE_HOSTS)
+    use_host_net = False
+    bridge_host: str | None = None
+    if args.with_librechat and compose_cmd is not None:
+        use_host_net = (
+            args.bridge_host is None and librechat.use_host_network()
+        ) or args.bridge_host == "127.0.0.1"
+        bridge_host = (
+            "127.0.0.1"
+            if use_host_net
+            else (
+                args.bridge_host
+                if args.bridge_host is not None
+                else librechat.default_bridge_host(compose_cmd)
+            )
+        )
+        allowed_hosts = list(librechat.CONTAINER_BRIDGE_HOSTS)
+        if (
+            bridge_host not in ("127.0.0.1", "localhost")
+            and bridge_host not in allowed_hosts
+        ):
+            allowed_hosts.append(bridge_host)
+        server_config["allowedHosts"] = allowed_hosts
 
     stopped = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -707,25 +727,14 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     if args.librechat_port is None
                     else args.librechat_port
                 )
-                use_host_net = (
-                    args.bridge_host is None and librechat.use_host_network()
-                ) or args.bridge_host == "127.0.0.1"
-                bridge_host = (
-                    "127.0.0.1"
-                    if use_host_net
-                    else (
-                        args.bridge_host
-                        if args.bridge_host is not None
-                        else librechat.default_bridge_host(compose_cmd)
-                    )
-                )
                 lc_files = librechat.prepare_runtime_files(
                     state_dir=args.state_dir,
                     models=exposed_models,
                     api_port=actual_port,
                     librechat_port=lc_port,
                     selected_model=active_public_model,
-                    bridge_host=bridge_host,
+                    bridge_host=bridge_host
+                    or librechat.default_bridge_host(compose_cmd),
                     host_network=use_host_net,
                 )
                 if stopped.is_set():

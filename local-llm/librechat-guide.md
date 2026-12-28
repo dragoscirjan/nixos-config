@@ -42,7 +42,7 @@ Pass `--all-models` if you want LibreChat's model dropdown to list every resolva
 mise run llm:start -- gemma-3-1b --with-librechat --all-models
 ```
 
-If the model artifact (or secondary speculative draft model) or backend executable is missing locally, the command prints the exact download and preparation steps for that model and exits before starting any server or container.
+If the model artifact (or secondary speculative draft model) is missing locally, in an interactive terminal `start` shows the missing files, size, and planned download command(s) and offers to download them (pressing **Enter** accepts and continues straight to launching the server + LibreChat; pass `-y` / `--yes` to auto-confirm). Pass `--no-download` (or run non-interactively without `--yes`) to print the download and preparation steps and exit before starting any server or container.
 
 When prerequisites are satisfied, the command:
 

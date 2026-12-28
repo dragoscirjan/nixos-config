@@ -20,14 +20,19 @@ mise run llm:start -- ripple-fast
 mise run llm:start -- ripple-fast --with-librechat
 ```
 
-If the chosen model's artifact, secondary speculative draft model, Ollama tag, MLX directory, or backend binary is missing locally, `start` prints the exact download and preparation text for that model (including any required draft model) and exits cleanly before starting the server. For LibreChat details (`librechat.yaml`, Docker/Podman Compose, private `.env` secrets, and single-slot settings), see [Use LibreChat with the Local LLM server](librechat-guide.md).
+If the chosen model's artifact, secondary speculative draft model, Ollama tag, MLX checkpoint, or backend binary is missing locally:
+
+- In an interactive terminal, `start` prints the missing files, size, and planned download command(s) and prompts `Download '<model>' now? [Y/n]:` (pressing **Enter** downloads immediately and continues to server startup; pass `-y` / `--yes` to skip confirmation).
+- Pass `--no-download` (or run non-interactively without `--yes`) to print the download and preparation text and exit cleanly before starting the server.
+
+For LibreChat details (`librechat.yaml`, Docker/Podman Compose, private `.env` secrets, and single-slot settings), see [Use LibreChat with the Local LLM server](librechat-guide.md).
 
 ### Speculative decoding (110 GB VRAM budget enforced)
 
 [models.yaml](models.yaml) enforces `maxVramGb: 110` so combined primary + secondary draft models + KV/runtime overhead stay inside 110 GB VRAM. Ready-to-prepare speculative aliases include:
 
-- **Tokenizer-matched draft pairs:** `llama-3.3-70b-mlx-spec` (Llama 3.3 70B + Llama 3.2 1B, ~46.5 GB), `llama-3.3-70b-gguf-spec` (~50 GB), `gemma-4-26b-spec` (Gemma 4 26B + Gemma 4 E2B, ~24.5 GB), plus explicit opt-in `qwen2.5-72b-mlx-spec` (Qwen2.5 72B + 1.5B, ~47.5 GB) and `qwen3-coder-30b-a3b-spec` (Qwen3-Coder 30B + Qwen3 0.6B, ~22.5 GB).
-- **Zero-extra-VRAM n-gram lookup (`--spec-type ngram-mod`):** `ripple-spec-ngram` (~43 GB), `mistral-small-4-spec-ngram` (~73 GB), and `glm-5.3-flash-spec-ngram` (~106.5 GB, avoiding an external draft that would exceed 110 GB VRAM).
+- **Neural draft / MTP pairs:** `ripple-spec-dflash2` (Ripple-65B Q8_0 + DFlash2 Q8_0, ~80.5 GB), `qwen4-35b-a3b-spec-mtp` / `qwen4-35b-a3b-q8-spec-mtp` (Qwen4-35B-A3B + official MTP sidecar, ~40.5 / ~57.5 GB), `llama-3.3-70b-mlx-spec` (Llama 3.3 70B + Llama 3.2 1B, ~46.5 GB), `llama-3.3-70b-gguf-spec` (~50 GB), `gemma-4-26b-spec` (Gemma 4 26B + Gemma 4 E2B, ~24.5 GB), plus explicit opt-in `qwen2.5-72b-mlx-spec` (Qwen2.5 72B + 1.5B, ~47.5 GB) and `qwen3-coder-30b-a3b-spec` (Qwen3-Coder 30B + Qwen3 0.6B, ~22.5 GB).
+- **Zero-extra-VRAM n-gram lookup (`--spec-type ngram-mod`):** `ripple-spec-ngram` (Q8_0, ~75 GB), `mistral-small-4-spec-ngram` (~73 GB), and `glm-5.3-flash-spec-ngram` (~106.5 GB, avoiding an external draft that would exceed 110 GB VRAM).
 
 Inspect any entry with `mise run llm:info -- <alias>` to see both primary and secondary download commands.
 

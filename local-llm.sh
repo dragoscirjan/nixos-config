@@ -37,9 +37,34 @@ ensure_podman_machine() {
   if [[ -z "${machines//[[:space:]]/}" ]]; then
     printf 'local-llm.sh: initializing Podman machine (first-time macOS setup)...\n' >&2
     podman machine init >&2
+    printf 'local-llm.sh: starting Podman machine...\n' >&2
+    podman machine start >&2
+    return 0
   fi
-  printf 'local-llm.sh: starting Podman machine...\n' >&2
-  podman machine start >&2
+
+  local target_machine=""
+  local first_machine=""
+  local line=""
+  local clean=""
+  while IFS= read -r line; do
+    clean="${line//[[:space:]]/}"
+    [[ -n "$clean" ]] || continue
+    if [[ "$clean" == *'*' ]]; then
+      target_machine="${clean%\*}"
+      break
+    fi
+    if [[ "$clean" == "podman-machine-default" ]]; then
+      target_machine="$clean"
+    fi
+    if [[ -z "$first_machine" ]]; then
+      first_machine="$clean"
+    fi
+  done <<< "$machines"
+  if [[ -z "$target_machine" ]]; then
+    target_machine="$first_machine"
+  fi
+  printf 'local-llm.sh: starting Podman machine (%s)...\n' "$target_machine" >&2
+  podman machine start "$target_machine" >&2
 }
 
 if [[ "${1:-}" == "start" ]]; then

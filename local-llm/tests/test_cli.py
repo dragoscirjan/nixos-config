@@ -121,6 +121,7 @@ models:
                     "--config",
                     str(catalog_file),
                 ],
+                env=os.environ | {"LOCAL_LLM_STATE_DIR": str(directory / "state")},
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -257,7 +258,13 @@ models:
             '  info) [[ "$state" == "running" ]] ;;\n'
             "  machine)\n"
             '    case "$2" in\n'
-            '      list) [[ "$state" == "stopped" || "$state" == "running" ]] && echo "podman-machine-default" ;;\n'
+            "      list)\n"
+            '        if [[ "$state" == "stopped" || "$state" == "running" ]]; then\n'
+            '          echo "podman-machine-default*"\n'
+            '        elif [[ "$state" == "custom-stopped" ]]; then\n'
+            '          echo "my-custom-vm"\n'
+            "        fi\n"
+            "        ;;\n"
             '      init) echo "init-msg"; printf "stopped" > "'
             + str(state_file)
             + '" ;;\n'
@@ -304,7 +311,7 @@ models:
         self.assertIn("machine init", calls)
         self.assertIn("machine start", calls)
 
-        # 3. Existing stopped machine skips init and only runs start.
+        # 3. Existing stopped default machine skips init and starts explicitly by name.
         log_file.unlink()
         state_file.write_text("stopped", encoding="utf-8")
         subprocess.run(
@@ -317,7 +324,22 @@ models:
         )
         calls = log_file.read_text(encoding="utf-8").splitlines()
         self.assertNotIn("machine init", calls)
-        self.assertIn("machine start", calls)
+        self.assertIn("machine start podman-machine-default", calls)
+
+        # 3b. Existing stopped custom-named machine starts that exact machine.
+        log_file.unlink()
+        state_file.write_text("custom-stopped", encoding="utf-8")
+        subprocess.run(
+            [str(WRAPPER), "start", "no-such-model", "--with-librechat"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        calls = log_file.read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("machine init", calls)
+        self.assertIn("machine start my-custom-vm", calls)
 
         # 4. Already running machine skips both init and start.
         log_file.unlink()
@@ -665,6 +687,73 @@ models:
             release.set()
             thread.join(timeout=2)
             stopper.join(timeout=2)
+
+    def test_start_with_custom_bridge_host_allows_that_host_header(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        catalog_file = self.write_fixture_catalog(directory, create_artifact=True)
+        bin_dir = directory / "bin"
+        bin_dir.mkdir()
+        fake_podman = bin_dir / "podman"
+        fake_podman.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        fake_podman.chmod(0o755)
+        env = os.environ | {
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "LOCAL_LLM_STATE_DIR": str(directory / "state"),
+        }
+        proc = self.enterContext(
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    str(CLI),
+                    "start",
+                    "ripple-fast",
+                    "--config",
+                    str(catalog_file),
+                    "--with-librechat",
+                    "--bridge-host",
+                    "custom.internal",
+                    "--state-dir",
+                    str(directory / "lc"),
+                    "--no-preload",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+        try:
+            assert proc.stdout is not None
+            self.assertTrue(
+                select.select([proc.stdout], [], [], 8)[0],
+                "CLI did not announce ready endpoints",
+            )
+            line = proc.stdout.readline()
+            if not line:
+                self.fail(f"CLI exited early: {proc.communicate(timeout=5)[1]}")
+            info = json.loads(line)
+            parsed = urlsplit(info["api"])
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request(
+                    "GET",
+                    "/v1/models",
+                    headers={"Host": f"custom.internal:{parsed.port}"},
+                )
+                with conn.getresponse() as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(
+                        [m["id"] for m in json.load(resp)["data"]], ["local-llm"]
+                    )
+            finally:
+                conn.close()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            _, stderr = proc.communicate(timeout=8)
+            self.assertEqual(proc.returncode, 0, stderr)
 
 
 if __name__ == "__main__":

@@ -32,8 +32,8 @@ Run from `~/.config/nixos`:
 | Platform | First-time bootstrap | Daily rebuild (`switch`) | Build without applying |
 |---|---|---|---|
 | **macOS** | `./setup-darwin.sh --host <mac-m1\|mac-m5>` | `./rebuild-darwin.sh switch` | `./rebuild-darwin.sh build` |
-| **NixOS** | `./setup-nixos.sh --host <host>` | `./rebuild-nixos.sh switch` | `./rebuild-nixos.sh test` |
-| **Standalone Linux** | `./setup-linux.sh` | `./rebuild-linux.sh switch` | `./rebuild-linux.sh build` |
+| **NixOS** | `./setup-nixos.sh --host <host>` | `./rebuild-nixos.sh switch` | `nixos-rebuild build --flake .#<host> --no-write-lock-file` |
+| **Standalone Linux** | `./setup-linux.sh` | `home-manager switch --flake ".#$USER@$(hostname)" --no-write-lock-file` | `home-manager build --flake ".#$USER@$(hostname)" --no-write-lock-file` |
 
 - `flake.lock` is pinned; pass `--update` as a second argument to `rebuild-darwin.sh` or `rebuild-nixos.sh` only when you intentionally want to update inputs.
 - To validate changes offline without touching your system, follow [DEVELOPMENT.md](https://github.com/dragoscirjan/nixos-config/blob/main/DEVELOPMENT.md) (`mise run validate`).
