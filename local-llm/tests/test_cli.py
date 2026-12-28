@@ -806,6 +806,123 @@ models:
         self.assertIn("Available models to download:", proc.stderr)
         self.assertIn("Download cancelled.", proc.stderr)
 
+    def test_key_command_creates_persists_and_rotates_private_api_key(self) -> None:
+        import stat
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state_dir = directory / "state"
+        env = {"LOCAL_LLM_STATE_DIR": str(state_dir)}
+
+        first = self.run_cli("key", env=env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        key1 = first.stdout.strip()
+        self.assertTrue(key1.startswith("sk-local-"))
+        key_file = state_dir / "api-key"
+        self.assertTrue(key_file.is_file())
+        self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode) & 0o077, 0)
+
+        second = self.run_cli("key", env=env)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout.strip(), key1)
+
+        rotated = self.run_cli("key", "--rotate", env=env)
+        self.assertEqual(rotated.returncode, 0, rotated.stderr)
+        key2 = rotated.stdout.strip()
+        self.assertTrue(key2.startswith("sk-local-"))
+        self.assertNotEqual(key2, key1)
+        self.assertEqual(key_file.read_text(encoding="utf-8").strip(), key2)
+
+    def test_start_public_with_tls_serves_authenticated_https_and_prints_key_on_stderr(
+        self,
+    ) -> None:
+        import ssl
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state_dir = directory / "state"
+        cfg = self.write_fixture_catalog(directory, create_artifact=True)
+        env = os.environ | {"LOCAL_LLM_STATE_DIR": str(state_dir)}
+        proc = self.enterContext(
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    str(CLI),
+                    "start",
+                    "ripple-fast",
+                    "--config",
+                    str(cfg),
+                    "--public",
+                    "--tls",
+                    "--tls-host",
+                    "100.64.0.5",
+                    "--no-preload",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+        try:
+            assert proc.stdout is not None
+            self.assertTrue(
+                select.select([proc.stdout], [], [], 8)[0],
+                "CLI did not announce ready endpoints",
+            )
+            line = proc.stdout.readline()
+            if not line:
+                self.fail(f"CLI exited early: {proc.communicate(timeout=5)[1]}")
+            info = json.loads(line)
+            self.assertTrue(info["authRequired"])
+            self.assertTrue(info["tls"])
+            api_key_file = Path(info["apiKeyFile"])
+            tls_cert = Path(info["tlsCert"])
+            self.assertTrue(api_key_file.is_file())
+            self.assertTrue(tls_cert.is_file())
+            api_key = api_key_file.read_text(encoding="utf-8").strip()
+            # Keep raw API key out of stdout JSON.
+            self.assertNotIn(api_key, line)
+
+            parsed = urlsplit(info["api"])
+            self.assertEqual(parsed.scheme, "https")
+            ctx = ssl.create_default_context(cafile=str(tls_cert))
+
+            conn = http.client.HTTPSConnection(
+                "127.0.0.1", parsed.port, context=ctx, timeout=5
+            )
+            try:
+                conn.request("GET", "/v1/models")
+                with conn.getresponse() as unauth:
+                    self.assertEqual(unauth.status, 401)
+                    unauth.read()
+            finally:
+                conn.close()
+
+            conn = http.client.HTTPSConnection(
+                "127.0.0.1", parsed.port, context=ctx, timeout=5
+            )
+            try:
+                conn.request(
+                    "GET",
+                    "/v1/models",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+                with conn.getresponse() as auth_resp:
+                    self.assertEqual(auth_resp.status, 200)
+                    self.assertEqual(
+                        [m["id"] for m in json.load(auth_resp)["data"]], ["local-llm"]
+                    )
+            finally:
+                conn.close()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            _, stderr = proc.communicate(timeout=8)
+            self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn(api_key, stderr)
+        self.assertIn("NODE_EXTRA_CA_CERTS=", stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

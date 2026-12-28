@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import http.client
+import ipaddress
 import json
 import re
 import select
 import signal
 import socket
+import ssl
 import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingUnixStreamServer
@@ -52,20 +56,40 @@ def absolute_path(value: object) -> bool:
     return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
 
 
-def read_lm_studio_token(path: str) -> str:
+def read_ascii_token(path: str, *, label: str) -> str:
     try:
         with Path(path).open("rb") as file:
             raw = file.read(4097)
         token = raw.decode("ascii").strip()
     except (OSError, UnicodeError) as exc:
-        raise ValueError("Cannot read the LM Studio tokenFile.") from exc
+        raise ValueError(f"Cannot read the {label}.") from exc
     if (
         len(raw) > 4096
         or not token
         or any(not 33 <= ord(char) <= 126 for char in token)
     ):
-        raise ValueError("The LM Studio tokenFile must contain one ASCII token.")
+        raise ValueError(f"The {label} must contain one ASCII token.")
     return token
+
+
+def read_lm_studio_token(path: str) -> str:
+    return read_ascii_token(path, label="LM Studio tokenFile")
+
+
+@dataclass(frozen=True)
+class TlsConfig:
+    cert_file: Path
+    key_file: Path
+
+
+@dataclass(frozen=True)
+class ServerSettings:
+    port: int
+    profiles: dict[str, ModelProfile]
+    allowed_hosts: tuple[str, ...] = ()
+    bind: str = LOOPBACK
+    api_key: str | None = field(default=None, repr=False)
+    tls: TlsConfig | None = None
 
 
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
@@ -213,11 +237,24 @@ def _parse_profile(name: object, profile: object, port: int) -> ModelProfile:
     raise ValueError("Configure a llama.cpp, Ollama, LM Studio, or MLX-LM model.")
 
 
-def read_server_settings(
-    path: Path,
-) -> tuple[int, dict[str, ModelProfile], tuple[str, ...]]:
+def _parse_tls_config(raw: object) -> TlsConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"certFile", "keyFile"}:
+        raise ValueError("tls must be an object with certFile and keyFile.")
+    cert_raw, key_raw = raw.get("certFile"), raw.get("keyFile")
+    if not absolute_path(cert_raw) or not absolute_path(key_raw):
+        raise ValueError("Use absolute paths for tls.certFile and tls.keyFile.")
+    cert_path, key_path = Path(str(cert_raw)), Path(str(key_raw))
+    if not cert_path.is_file() or not key_path.is_file():
+        raise ValueError("Configured TLS certFile and keyFile must exist.")
+    return TlsConfig(cert_path, key_path)
+
+
+def read_server_config(path: Path) -> ServerSettings:
     config = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or set(config) - {"port", "models", "allowedHosts"}:
+    allowed_top = {"port", "models", "allowedHosts", "bind", "apiKeyFile", "tls"}
+    if not isinstance(config, dict) or set(config) - allowed_top:
         raise ValueError("Expected a JSON configuration with port and models.")
     port, models = config.get("port", 8080), config.get("models")
     if (
@@ -232,22 +269,62 @@ def read_server_settings(
         isinstance(host, str) and HOSTNAME_RE.fullmatch(host) for host in raw_hosts
     ):
         raise ValueError("allowedHosts must be a list of valid hostnames.")
+
+    bind_raw = config.get("bind", LOOPBACK)
+    if not isinstance(bind_raw, str):
+        raise ValueError("bind must be a valid IP address string.")
+    try:
+        bind_ip = ipaddress.ip_address(bind_raw)
+    except ValueError as exc:
+        raise ValueError("bind must be a valid IP address string.") from exc
+
+    api_key: str | None = None
+    if (key_file := config.get("apiKeyFile")) is not None:
+        if not absolute_path(key_file):
+            raise ValueError("Use an absolute path for apiKeyFile.")
+        api_key = read_ascii_token(str(key_file), label="API key file")
+    if not bind_ip.is_loopback and api_key is None:
+        raise ValueError("Non-loopback bind requires apiKeyFile.")
+
+    tls = _parse_tls_config(config.get("tls"))
     profiles = {
         name: _parse_profile(name, profile, port) for name, profile in models.items()
     }
-    return port, profiles, tuple(raw_hosts)
+    return ServerSettings(
+        port=port,
+        profiles=profiles,
+        allowed_hosts=tuple(raw_hosts),
+        bind=str(bind_ip),
+        api_key=api_key,
+        tls=tls,
+    )
+
+
+def read_server_settings(
+    path: Path,
+) -> tuple[int, dict[str, ModelProfile], tuple[str, ...]]:
+    settings = read_server_config(path)
+    return settings.port, settings.profiles, settings.allowed_hosts
 
 
 def read_config(path: Path) -> tuple[int, dict[str, ModelProfile]]:
-    port, profiles, _ = read_server_settings(path)
-    return port, profiles
+    settings = read_server_config(path)
+    return settings.port, settings.profiles
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
+        self.headers = headers or {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -265,13 +342,17 @@ class Handler(BaseHTTPRequestHandler):
         self.responding = True
         super().send_response(code, message)
 
-    def send_json(self, status: int, data: object) -> None:
+    def send_json(
+        self, status: int, data: object, *, headers: dict[str, str] | None = None
+    ) -> None:
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        for header_name, header_val in (headers or {}).items():
+            self.send_header(header_name, header_val)
         self.end_headers()
         self.wfile.write(body)
 
@@ -310,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         except Cancelled:
             return
         except ApiError as exc:
-            self.api_error(exc.status, exc.code, str(exc))
+            self.api_error(exc.status, exc.code, str(exc), headers=exc.headers)
         except UnloadUnconfirmed:
             self.api_error(
                 503,
@@ -329,7 +410,14 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self) -> None:
         raise ApiError(404, "not_found", "Unknown API endpoint.")
 
-    def api_error(self, status: int, code: str, message: str) -> None:
+    def api_error(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         if not self.responding:
             with suppress(OSError):
                 self.send_json(
@@ -343,15 +431,40 @@ class Handler(BaseHTTPRequestHandler):
                             else "server_error",
                         }
                     },
+                    headers=headers,
                 )
 
     do_GET = do_POST = handle_api
 
 
 class PublicServer(ThreadingHTTPServer):
-    def __init__(self, port: int, handler: type[Handler]) -> None:
+    def __init__(
+        self,
+        bind: str,
+        port: int,
+        handler: type[Handler],
+        *,
+        tls: TlsConfig | None = None,
+    ) -> None:
         self._slots = BoundedSemaphore(32)
-        super().__init__((LOOPBACK, port), handler)
+        self.address_family = (
+            socket.AF_INET6
+            if ipaddress.ip_address(bind).version == 6
+            else socket.AF_INET
+        )
+        super().__init__((bind, port), handler)
+        if tls is not None:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(certfile=str(tls.cert_file), keyfile=str(tls.key_file))
+            self.socket = ctx.wrap_socket(self.socket, server_side=True)
+
+    def handle_error(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: tuple[str, int],
+    ) -> None:
+        pass
 
     def verify_request(
         self,
@@ -480,27 +593,10 @@ class Service:
             ) from exc
 
 
-def _normalize_message(message: object) -> dict[str, str]:
-    if not isinstance(message, dict) or set(message) - {"role", "content", "name"}:
-        raise ApiError(
-            400,
-            "invalid_chat",
-            "Use text messages with system, developer, user, or assistant roles.",
-        )
-    role = message.get("role")
-    if role not in ("system", "developer", "user", "assistant"):
-        raise ApiError(
-            400,
-            "invalid_chat",
-            "Use text messages with system, developer, user, or assistant roles.",
-        )
-    if "name" in message and message["name"] is not None:
-        if not isinstance(message["name"], str) or len(message["name"]) > 256:
-            raise ApiError(400, "invalid_chat", "Message name must be a short string.")
-    content = message.get("content")
+def _normalize_text_content(content: object) -> str:
     if isinstance(content, str):
-        text = content
-    elif isinstance(content, list) and content:
+        return content
+    if isinstance(content, list) and content:
         parts: list[str] = []
         for part in content:
             if not isinstance(part, dict) or not isinstance(part.get("type"), str):
@@ -514,15 +610,166 @@ def _normalize_message(message: object) -> dict[str, str]:
             if set(part) != {"type", "text"} or not isinstance(part.get("text"), str):
                 raise ApiError(400, "invalid_chat", "Invalid text content part.")
             parts.append(part["text"])
-        text = "".join(parts)
-    else:
+        return "".join(parts)
+    raise ApiError(
+        400,
+        "invalid_chat",
+        "Use text messages with system, developer, user, assistant, or tool roles.",
+    )
+
+
+def _validate_tool_calls(tool_calls: object) -> list[dict[str, object]]:
+    if not isinstance(tool_calls, list) or not 1 <= len(tool_calls) <= 128:
+        raise ApiError(400, "invalid_chat", "tool_calls must be a non-empty list.")
+    normalized: list[dict[str, object]] = []
+    for call in tool_calls:
+        if not isinstance(call, dict) or set(call) - {"id", "type", "function"}:
+            raise ApiError(400, "invalid_chat", "Invalid assistant tool_calls entry.")
+        call_id = call.get("id")
+        fn = call.get("function")
+        if (
+            not isinstance(call_id, str)
+            or not 1 <= len(call_id) <= 256
+            or call.get("type") != "function"
+            or not isinstance(fn, dict)
+            or set(fn) - {"name", "arguments"}
+            or not isinstance(fn.get("name"), str)
+            or not 1 <= len(fn["name"]) <= 256
+            or not isinstance(fn.get("arguments"), str)
+        ):
+            raise ApiError(400, "invalid_chat", "Invalid assistant tool_calls entry.")
+        normalized.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": fn["name"], "arguments": fn["arguments"]},
+            }
+        )
+    return normalized
+
+
+def _normalize_message(message: object) -> dict[str, object]:
+    if not isinstance(message, dict):
         raise ApiError(
             400,
             "invalid_chat",
-            "Use text messages with system, developer, user, or assistant roles.",
+            "Use text messages with system, developer, user, assistant, or tool roles.",
         )
+    role = message.get("role")
+    if role not in ("system", "developer", "user", "assistant", "tool"):
+        raise ApiError(
+            400,
+            "invalid_chat",
+            "Use text messages with system, developer, user, assistant, or tool roles.",
+        )
+    allowed_fields = {"role", "content", "name"}
+    if role == "assistant":
+        allowed_fields.add("tool_calls")
+    elif role == "tool":
+        allowed_fields.add("tool_call_id")
+    if set(message) - allowed_fields:
+        raise ApiError(
+            400,
+            "invalid_chat",
+            "Use text messages with system, developer, user, assistant, or tool roles.",
+        )
+    name = message.get("name")
+    if name is not None and (not isinstance(name, str) or len(name) > 256):
+        raise ApiError(400, "invalid_chat", "Message name must be a short string.")
+
+    if role == "tool":
+        tool_call_id = message.get("tool_call_id")
+        if not isinstance(tool_call_id, str) or not 1 <= len(tool_call_id) <= 256:
+            raise ApiError(
+                400, "invalid_chat", "Tool messages require a valid tool_call_id."
+            )
+        result: dict[str, object] = {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": _normalize_text_content(message.get("content")),
+        }
+        if name is not None:
+            result["name"] = name
+        return result
+
     normalized_role = "system" if role == "developer" else role
-    return {"role": normalized_role, "content": text}
+    raw_calls = message.get("tool_calls")
+    if role == "assistant" and raw_calls is not None:
+        calls = _validate_tool_calls(raw_calls)
+        content_raw = message.get("content")
+        content_val: str | None = (
+            None if content_raw is None else _normalize_text_content(content_raw)
+        )
+        return {"role": "assistant", "content": content_val, "tool_calls": calls}
+
+    return {
+        "role": normalized_role,
+        "content": _normalize_text_content(message.get("content")),
+    }
+
+
+def _validate_tools(tools: object) -> list[dict[str, object]]:
+    if not isinstance(tools, list) or len(tools) > 128:
+        raise ApiError(
+            400, "invalid_option", "tools must be a list of up to 128 tool definitions."
+        )
+    validated: list[dict[str, object]] = []
+    for item in tools:
+        if not isinstance(item, dict) or set(item) - {"type", "function"}:
+            raise ApiError(400, "invalid_option", "Invalid tool definition.")
+        if item.get("type") != "function":
+            raise ApiError(
+                400, "unsupported_option", "Only function tools are supported."
+            )
+        fn = item.get("function")
+        if (
+            not isinstance(fn, dict)
+            or set(fn) - {"name", "description", "parameters", "strict"}
+            or not isinstance(fn.get("name"), str)
+            or not 1 <= len(fn["name"]) <= 256
+        ):
+            raise ApiError(400, "invalid_option", "Invalid function tool definition.")
+        if "description" in fn and fn["description"] is not None:
+            if not isinstance(fn["description"], str):
+                raise ApiError(
+                    400, "invalid_option", "Tool description must be a string."
+                )
+        if "parameters" in fn and fn["parameters"] is not None:
+            if not isinstance(fn["parameters"], dict):
+                raise ApiError(
+                    400, "invalid_option", "Tool parameters must be a JSON object."
+                )
+        if "strict" in fn and fn["strict"] is not None:
+            if type(fn["strict"]) is not bool:
+                raise ApiError(400, "invalid_option", "Tool strict must be a boolean.")
+        validated.append(item)
+    return validated
+
+
+def _validate_tool_choice(choice: object) -> object:
+    if isinstance(choice, str):
+        if choice in ("none", "auto", "required"):
+            return choice
+        raise ApiError(
+            400,
+            "invalid_option",
+            "tool_choice must be 'none', 'auto', 'required', or a function selector.",
+        )
+    if (
+        isinstance(choice, dict)
+        and set(choice) == {"type", "function"}
+        and choice.get("type") == "function"
+        and isinstance(fn := choice.get("function"), dict)
+        and set(fn) == {"name"}
+        and isinstance(fn.get("name"), str)
+        and 1 <= len(fn["name"]) <= 256
+    ):
+        return choice
+    raise ApiError(
+        400,
+        "invalid_option",
+        "tool_choice must be 'none', 'auto', 'required', or a function selector.",
+    )
 
 
 _ALLOWED_CHAT_KEYS = frozenset(
@@ -541,6 +788,9 @@ _ALLOWED_CHAT_KEYS = frozenset(
         "n",
         "user",
         "stream_options",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
     }
 )
 _NUMERIC_CHAT_RANGES = (
@@ -662,29 +912,63 @@ def validate_chat(data: object) -> dict:
             raise ApiError(400, "invalid_option", "Invalid stream_options.")
         cleaned["stream_options"] = opts
 
+    if (tools := data.get("tools")) is not None:
+        cleaned["tools"] = _validate_tools(tools)
+
+    if (tool_choice := data.get("tool_choice")) is not None:
+        cleaned["tool_choice"] = _validate_tool_choice(tool_choice)
+
+    if (parallel_tools := data.get("parallel_tool_calls")) is not None:
+        if type(parallel_tools) is not bool:
+            raise ApiError(
+                400, "invalid_option", "parallel_tool_calls must be a boolean."
+            )
+        cleaned["parallel_tool_calls"] = parallel_tools
+
     return cleaned
 
 
 def serve(path: Path) -> None:
-    port, profiles, allowed_hosts = read_server_settings(path)
+    settings = read_server_config(path)
+    port = settings.port
+    profiles = settings.profiles
     stopped = Event()
-    permitted_names = (LOOPBACK, "localhost", *allowed_hosts)
+    permitted_names = (LOOPBACK, "localhost", *settings.allowed_hosts)
+    scheme = "https" if settings.tls is not None else "http"
+    default_port = 443 if settings.tls is not None else 80
 
     class Inference(Handler):
-        def dispatch(self) -> None:
-            hosts = [f"{name}:{server.server_port}" for name in permitted_names]
-            if server.server_port == 80:
-                hosts.extend(permitted_names)
+        def _authorize(self) -> None:
             host = self.headers.get_all("Host")
-            if (
-                not host
-                or len(host) != 1
-                or host[0] not in hosts
-                or "Origin" in self.headers
-            ):
+            if not host or len(host) != 1 or "Origin" in self.headers:
+                raise ApiError(
+                    403, "local_only", "Use the API from a non-browser client."
+                )
+            if settings.api_key is not None:
+                auth_headers = self.headers.get_all("Authorization") or []
+                token = (
+                    auth_headers[0][7:]
+                    if len(auth_headers) == 1 and auth_headers[0].startswith("Bearer ")
+                    else ""
+                )
+                if not token or not hmac.compare_digest(token, settings.api_key):
+                    raise ApiError(
+                        401,
+                        "invalid_api_key",
+                        "Provide a valid Authorization: Bearer API key.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                return
+            hosts = [f"{name}:{server.server_port}" for name in permitted_names]
+            if server.server_port == default_port:
+                hosts.extend(permitted_names)
+            if host[0] not in hosts:
                 raise ApiError(
                     403, "local_only", "Use the loopback API from a local client."
                 )
+
+        def dispatch(self) -> None:
+            self._authorize()
             if self.command == "GET" and self.path == "/v1/models":
                 self.send_json(
                     200,
@@ -768,7 +1052,7 @@ def serve(path: Path) -> None:
 
     with (
         TemporaryDirectory(prefix="llm-") as directory,
-        PublicServer(port, Inference) as server,
+        PublicServer(settings.bind, port, Inference, tls=settings.tls) as server,
     ):
         runtime = Path(directory)
         control_socket = str(runtime / "ctl")
@@ -787,11 +1071,16 @@ def serve(path: Path) -> None:
             for thread in threads:
                 thread.start()
             try:
+                display_host = (
+                    f"[{settings.bind}]" if ":" in settings.bind else settings.bind
+                )
                 print(
                     json.dumps(
                         {
-                            "url": f"http://{LOOPBACK}:{server.server_port}/v1",
+                            "url": f"{scheme}://{display_host}:{server.server_port}/v1",
                             "controlSocket": control_socket,
+                            "authRequired": settings.api_key is not None,
+                            "tls": settings.tls is not None,
                         }
                     ),
                     flush=True,

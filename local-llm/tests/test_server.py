@@ -37,6 +37,9 @@ class ServerTests(unittest.TestCase):
         lm_studio: dict[str, object] | None = None,
         mlx: dict[str, object] | None = None,
         allowed_hosts: list[str] | None = None,
+        bind: str | None = None,
+        api_key_file: Path | None = None,
+        tls: dict[str, str] | None = None,
     ) -> None:
         directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="llm-test-"))
@@ -81,6 +84,12 @@ class ServerTests(unittest.TestCase):
         }
         if allowed_hosts is not None:
             payload["allowedHosts"] = allowed_hosts
+        if bind is not None:
+            payload["bind"] = bind
+        if api_key_file is not None:
+            payload["apiKeyFile"] = str(api_key_file)
+        if tls is not None:
+            payload["tls"] = tls
         config.write_text(json.dumps(payload), encoding="utf-8")
         app = self.enterContext(
             subprocess.Popen(
@@ -957,3 +966,289 @@ class ServerTests(unittest.TestCase):
             )
         with self.assertRaises(server.ApiError):
             server.validate_chat({**base, "n": 2})
+
+    def test_non_loopback_bind_requires_api_key_file(self):
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import server
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base_model = {
+            "m": {
+                "backend": "llama.cpp",
+                "executable": "/bin/echo",
+                "artifact": "/tmp/a.gguf",
+                "contextSize": 2048,
+            }
+        }
+        for label, payload in (
+            ("public-no-key", {"port": 8080, "bind": "0.0.0.0", "models": base_model}),
+            ("invalid-bind", {"port": 8080, "bind": "not-an-ip", "models": base_model}),
+            (
+                "relative-key-file",
+                {
+                    "port": 8080,
+                    "bind": "0.0.0.0",
+                    "apiKeyFile": "relative/key",
+                    "models": base_model,
+                },
+            ),
+        ):
+            cfg = directory / f"{label}.json"
+            cfg.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ValueError, msg=label):
+                server.read_server_settings(cfg)
+
+    def test_bearer_auth_protects_remote_endpoint_and_rejects_bad_tokens(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        key_file = directory / "api-key"
+        secret_key = "sk-local-test-shared-token-1234567890"
+        key_file.write_text(f"{secret_key}\n", encoding="utf-8")
+        key_file.chmod(0o600)
+
+        self.serve(bind="0.0.0.0", api_key_file=key_file)
+        port = self.url.port
+
+        # Missing Authorization -> 401 with WWW-Authenticate: Bearer
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/v1/models", headers={"Host": f"100.64.0.9:{port}"})
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 401)
+                self.assertEqual(resp.headers.get("WWW-Authenticate"), "Bearer")
+                self.assertEqual(json.load(resp)["error"]["code"], "invalid_api_key")
+        finally:
+            conn.close()
+
+        # Wrong Bearer token must not launch the backend
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/v1/chat/completions",
+                json.dumps(
+                    {
+                        "model": "ripple-fast",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                ),
+                {
+                    "Content-Type": "application/json",
+                    "Host": f"100.64.0.9:{port}",
+                    "Authorization": "Bearer wrong-token",
+                },
+            )
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 401)
+                resp.read()
+        finally:
+            conn.close()
+        self.assertEqual(self.events(), [])
+
+        # Valid Bearer token with VPN Host header succeeds on /v1/models and chat
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "GET",
+                "/v1/models",
+                headers={
+                    "Host": f"100.64.0.9:{port}",
+                    "Authorization": f"Bearer {secret_key}",
+                },
+            )
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 200)
+                ids = [item["id"] for item in json.load(resp)["data"]]
+                self.assertIn("ripple-fast", ids)
+        finally:
+            conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/v1/chat/completions",
+                json.dumps(
+                    {
+                        "model": "ripple-fast",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                ),
+                {
+                    "Content-Type": "application/json",
+                    "Host": f"100.64.0.9:{port}",
+                    "Authorization": f"Bearer {secret_key}",
+                },
+            )
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.load(resp)
+                self.assertEqual(
+                    body["choices"][0]["message"]["content"], "test.gguf:2048"
+                )
+        finally:
+            conn.close()
+
+        # Cross-origin browser request is still rejected even with Bearer auth
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "GET",
+                "/v1/models",
+                headers={
+                    "Host": f"100.64.0.9:{port}",
+                    "Authorization": f"Bearer {secret_key}",
+                    "Origin": "https://evil.example",
+                },
+            )
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 403)
+                resp.read()
+        finally:
+            conn.close()
+
+    def test_tls_serves_https_with_self_signed_certificate(self):
+        import ssl
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cert_file = directory / "cert.pem"
+        key_file = directory / "key.pem"
+        api_key_file = directory / "api-key"
+        secret_key = "sk-local-tls-test-token-1234567890"
+        api_key_file.write_text(f"{secret_key}\n", encoding="utf-8")
+        api_key_file.chmod(0o600)
+
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                str(key_file),
+                "-out",
+                str(cert_file),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        self.serve(
+            bind="127.0.0.1",
+            api_key_file=api_key_file,
+            tls={"certFile": str(cert_file), "keyFile": str(key_file)},
+        )
+        self.assertEqual(self.url.scheme, "https")
+
+        ctx = ssl.create_default_context(cafile=str(cert_file))
+        conn = http.client.HTTPSConnection(
+            "127.0.0.1", self.url.port, context=ctx, timeout=5
+        )
+        try:
+            conn.request(
+                "GET",
+                "/v1/models",
+                headers={"Authorization": f"Bearer {secret_key}"},
+            )
+            with conn.getresponse() as resp:
+                self.assertEqual(resp.status, 200)
+                ids = [item["id"] for item in json.load(resp)["data"]]
+                self.assertIn("ripple-fast", ids)
+        finally:
+            conn.close()
+
+    def test_accepts_openai_tool_calling_messages_and_options_for_pi(self):
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import server
+
+        tool_def = {
+            "type": "function",
+            "function": {
+                "name": "read",
+                "description": "Read a local file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+        payload = {
+            "model": "ripple-fast",
+            "messages": [
+                {"role": "developer", "content": "You are a coding assistant."},
+                {"role": "user", "content": "Read README.md"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "read",
+                                "arguments": '{"path":"README.md"}',
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_1",
+                    "name": "read",
+                    "content": "# Project README",
+                },
+            ],
+            "tools": [tool_def],
+            "tool_choice": "auto",
+            "parallel_tool_calls": False,
+        }
+        cleaned = server.validate_chat(payload)
+        self.assertEqual(cleaned["tools"], [tool_def])
+        self.assertEqual(cleaned["tool_choice"], "auto")
+        self.assertIs(cleaned["parallel_tool_calls"], False)
+        self.assertEqual(cleaned["messages"][2]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(cleaned["messages"][3]["role"], "tool")
+        self.assertEqual(cleaned["messages"][3]["tool_call_id"], "call_1")
+
+        # Named tool_choice object is also accepted.
+        named = server.validate_chat(
+            {
+                **payload,
+                "tool_choice": {"type": "function", "function": {"name": "read"}},
+            }
+        )
+        self.assertEqual(
+            named["tool_choice"], {"type": "function", "function": {"name": "read"}}
+        )
+
+        # Invalid tool structures are rejected cleanly.
+        with self.assertRaises(server.ApiError):
+            server.validate_chat({**payload, "tools": [{"type": "code_interpreter"}]})
+        with self.assertRaises(server.ApiError):
+            server.validate_chat({**payload, "tool_choice": "invalid_mode"})
+        with self.assertRaises(server.ApiError):
+            server.validate_chat(
+                {
+                    "model": "ripple-fast",
+                    "messages": [{"role": "tool", "content": "missing id"}],
+                }
+            )
+
+        # End-to-end chat request with tools succeeds through serve().
+        self.serve()
+        with self.request("POST", "/v1/chat/completions", payload) as response:
+            self.assertEqual(response.status, 200)
+            body = json.load(response)
+            self.assertEqual(body["choices"][0]["message"]["content"], "test.gguf:2048")

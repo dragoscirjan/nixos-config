@@ -34,6 +34,55 @@ mise run llm:info -- ripple-fast
 - Pass `--all-models` (e.g. `mise run llm:start -- ripple-fast --with-librechat --all-models`) only if you explicitly want LibreChat's dropdown to list and switch individual catalog profile names.
 - Press **Ctrl+C** to cleanly stop LibreChat and unload the active model.
 
+## Sharing over VPN (API key, HTTPS, and Pi)
+
+By default, the server binds strictly to `127.0.0.1` without authentication. To share it with trusted peers on your VPN without SSH tunnels, bind a non-loopback address — the server enforces a Bearer API key automatically (`401` without it) and refuses to bind non-loopback without one.
+
+```sh
+# 1. Print (or rotate) the persistent 0600 shared API key (~/.local/state/local-llm/api-key)
+mise run llm:key
+mise run llm:key -- --rotate
+
+# 2. Start on your VPN IP (or use --public for 0.0.0.0), plain HTTP over VPN
+mise run llm:start -- qwen4-35b-a3b-q8-spec-mtp --bind 100.64.0.5
+
+# 3. Optional: enable self-signed HTTPS (generates cert/key in ~/.local/state/local-llm/tls/)
+mise run llm:start -- qwen4-35b-a3b-q8-spec-mtp --bind 100.64.0.5 --tls --tls-host 100.64.0.5
+```
+
+- At startup, `stderr` prints the endpoint URL, API key, and (when `--tls` is set) the `cert.pem` path (`stdout` JSON omits the raw key).
+- For **Pi (`pi-coding-agent`)**, add a provider in `~/.pi/agent/models.json` on the remote machine (`tools` / `tool_choice` / `role: "tool"` are supported; set `contextWindow` to match the running profile):
+
+```json
+{
+  "providers": {
+    "local-llm": {
+      "baseUrl": "https://100.64.0.5:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "$LOCAL_LLM_API_KEY",
+      "models": [
+        {
+          "id": "local-llm",
+          "name": "Local LLM",
+          "contextWindow": 32768,
+          "maxTokens": 4096,
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": false,
+            "supportsUsageInStreaming": true,
+            "maxTokensField": "max_tokens"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+- When using self-signed `--tls`, copy `cert.pem` to the remote client and run Pi with `NODE_EXTRA_CA_CERTS=/path/to/cert.pem LOCAL_LLM_API_KEY=<key> pi` (or supply a trusted certificate via `--tls-cert` and `--tls-key`).
+- The server handles one inference operation at a time (`503 server_busy` if two clients send requests concurrently) to keep VRAM within the 110 GB cap.
+
 ## Configuration and VRAM budget
 
 All models live in [`local-llm/models.yaml`](https://github.com/dragoscirjan/nixos-config/blob/main/local-llm/models.yaml) (or pass `--config /path/to/models.yaml`).
