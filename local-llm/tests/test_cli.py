@@ -767,11 +767,13 @@ models:
         fake_hf.chmod(0o755)
         env = os.environ | {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
 
-        # Unknown model returns exit code 2 across info, download, start, and librechat render.
+        # Unknown or explicitly empty model returns exit code 2 without opening a picker.
         for argv in (
             ("info", "no-such-model", "--config", str(cfg)),
             ("download", "no-such-model", "--config", str(cfg)),
+            ("download", "", "--config", str(cfg)),
             ("start", "no-such-model", "--config", str(cfg)),
+            ("start", "", "--config", str(cfg)),
             (
                 "librechat",
                 "render",

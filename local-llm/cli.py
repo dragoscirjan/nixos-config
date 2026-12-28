@@ -813,7 +813,11 @@ def _run_server_loop(
 
 def _cmd_start(args: argparse.Namespace) -> int:
     cat = catalog.load_catalog(args.config)
-    model_name = args.model or _select_installed_model(cat, color_mode=args.color)
+    model_name = (
+        _select_installed_model(cat, color_mode=args.color)
+        if args.model is None
+        else args.model
+    )
     if model_name is None:
         return 1
     entry = _require_model(cat, model_name)
@@ -871,8 +875,10 @@ def _cmd_start(args: argparse.Namespace) -> int:
 
 def _cmd_download(args: argparse.Namespace) -> int:
     cat = catalog.load_catalog(args.config)
-    selected = args.model or _select_downloadable_model(
-        cat, color_mode=args.color, include_ready=args.all
+    selected = (
+        _select_downloadable_model(cat, color_mode=args.color, include_ready=args.all)
+        if args.model is None
+        else args.model
     )
     if selected is None:
         return 1
