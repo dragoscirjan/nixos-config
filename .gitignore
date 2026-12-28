@@ -11,6 +11,10 @@ __pycache__/
 
 # NodeJs
 node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+arch/.vitepress/cache/
+arch/.vitepress/dist/
 .web_stash.db
 .env.ai
 .harnessctl/

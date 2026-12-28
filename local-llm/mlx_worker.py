@@ -10,11 +10,11 @@ from socketserver import ThreadingUnixStreamServer
 def main() -> None:
     from mlx_lm import server
 
-    socket_path, alias = sys.argv[1:]
+    socket_path, alias, *extra = sys.argv[1:]
     if not callable(getattr(server, "_run_http_server", None)):
         raise RuntimeError("Unsupported MLX-LM server listener.")
     # An unexpected fallback to the TCP listener must fail to bind.
-    sys.argv[1:] = [f"--model={alias}", "--port=-1", "--log-level", "ERROR"]
+    sys.argv[1:] = [f"--model={alias}", "--port=-1", "--log-level", "ERROR", *extra]
 
     class QuietHandler(server.APIHandler):
         def log_message(self, format: str, *args: object) -> None:

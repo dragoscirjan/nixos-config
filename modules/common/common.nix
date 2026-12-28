@@ -48,6 +48,6 @@
 
   # Networking
   net-tools
-  tmate
+  # tmate removed: marked insecure in nixpkgs (unmaintained since 2019-11, CVE-2018-19387).
 
 ]

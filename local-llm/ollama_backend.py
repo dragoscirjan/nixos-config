@@ -17,8 +17,10 @@ from backend_process import (
     Cancellation,
     Cancelled,
     StartupError,
+    StderrTail,
     Worker,
     available_port,
+    format_startup_failure,
 )
 
 ALIASES = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -196,10 +198,10 @@ class OllamaBackend:
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, process, port)
+            self.worker = Worker(name, process, port, stderr=StderrTail(process.stderr))
             digest = hashlib.sha256(manifest).hexdigest()
             self.load(self.worker, digest, profile.context_size, cancel)
             return self.worker
@@ -211,9 +213,14 @@ class OllamaBackend:
             http.client.HTTPException,
             subprocess.SubprocessError,
         ) as exc:
+            detail = str(exc) if isinstance(exc, (StartupError, OSError)) else ""
+            if not detail and self.worker is not None:
+                detail = format_startup_failure(
+                    "ollama", self.worker.process, self.worker.stderr
+                )
             self.release()
             cancel.check()
-            raise StartupError from exc
+            raise StartupError(detail) from exc
 
     @staticmethod
     def load(
@@ -252,7 +259,9 @@ class OllamaBackend:
             if len(running) != 1 or running[0].get("digest") != digest:
                 raise StartupError
             return
-        raise StartupError
+        raise StartupError(
+            format_startup_failure("ollama", worker.process, worker.stderr)
+        )
 
     @staticmethod
     def confirm_unload(worker: Worker) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import select
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -18,6 +19,9 @@ for argument in (
 ):
     parser.add_argument(f"--{argument}", required=True)
 parser.add_argument("--no-webui", action="store_true", required=True)
+parser.add_argument("--spec-type")
+parser.add_argument("--spec-draft-model")
+parser.add_argument("--spec-draft-n-max", type=int)
 args = parser.parse_args()
 artifact = Path(args.model)
 events = artifact.with_suffix(".events")
@@ -30,6 +34,11 @@ def record(event: str) -> None:
 
 record(f"start:{args.alias}")
 if args.alias == "broken":
+    print(
+        "error loading model: unknown model architecture: 'ricursive'",
+        file=sys.stderr,
+        flush=True,
+    )
     raise SystemExit(17)
 
 
@@ -64,6 +73,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         record(f"chat:{args.alias}")
         content = f"{artifact.name}:{args.ctx_size}"
+        if args.spec_type:
+            content += f":spec={args.spec_type}"
+        if args.spec_draft_model:
+            content += f":draft={Path(args.spec_draft_model).name}"
+        if args.spec_draft_n_max is not None:
+            content += f":n={args.spec_draft_n_max}"
         if args.alias == "misdirected":
             self.respond(421, {})
             return

@@ -1,6 +1,9 @@
 # nixos-config
 
-Modular NixOS configuration for multiple machines with basic and extended development profiles.
+Modular NixOS, standalone Linux (Home Manager), and macOS (`nix-darwin`) configuration with a host-native Local LLM server and Podman LibreChat UI.
+
+- **User documentation:** [docs/index.md](docs/index.md) (`mise run docs:serve` on port 5173) — adopt and run the Nix setup and Local LLM stack.
+- **Architecture:** [arch/index.md](arch/index.md) (`mise run arch:serve` on port 5174) — how the flake layers, configured hosts, and Local LLM system work.
 
 ## Developer workflow
 
@@ -114,6 +117,47 @@ journalctl -u synergy-install.service -b --no-pager
 ```
 
 Download and installation errors fail this service instead of reporting success. Download failures leave the existing app installed. The vendor must publish a Flatpak for the selected version; a version change cannot install an unavailable release.
+
+## Local LLM Server, Speculative Decoding & LibreChat
+
+Run local models behind one loopback OpenAI-compatible API (`/v1/models`, `/v1/chat/completions`) with **LibreChat** as the browser UI, **Podman** as the preferred container runtime, and a single YAML catalog ([`local-llm/models.yaml`](local-llm/models.yaml)) enforcing a **110 GB VRAM budget** across single models and speculative target + draft pairs.
+
+### Quick start
+
+From the repository root, use `mise` (backed by `./local-llm.sh`, which runs Python 3.13 with zero third-party packages — or run `nix run .#local-llm -- ...`):
+
+```bash
+# 1. List configured models, VRAM budgets, how each works, and local readiness
+mise run llm:list
+
+# 2. Show resolved local paths and exact download/preparation steps for a model
+mise run llm:info -- ripple-fast
+
+# 3. Start the OpenAI-compatible API server for a prepared model
+mise run llm:start -- gemma-3-1b
+
+# 4. Start the server together with LibreChat (prefers Podman; falls back to Docker)
+mise run llm:start -- gemma-3-1b --with-librechat
+```
+
+If a chosen model (or its secondary speculative draft model) is missing locally, `start` prints the exact download and preparation instructions and exits before starting any backend or container.
+
+### Podman setup on macOS (`mac-m1` / `mac-m5`)
+
+`modules/darwin/home.nix` installs `podman`, `podman-compose`, `gvproxy`, and `vfkit`, and writes `~/.config/containers/containers.conf` configured for Apple Virtualization (`applehv`) and `podman-compose`. After applying your Darwin rebuild (`./rebuild-darwin.sh`), initialize and start the Podman VM once:
+
+```bash
+podman machine init
+podman machine start
+```
+
+On NixOS hosts using `modules/templates/app/virtualization.nix`, `virtualisation.podman` and `podman-compose` are already enabled.
+
+### Guides
+
+- **[Run, configure, and download models](local-llm/run-server.md):** CLI usage, `models.yaml` schema, 110 GB VRAM speculative pairs, and how to download or add new models for `llama.cpp`, `ollama`, `mlx-lm`, and `lm-studio`.
+- **[LibreChat with Podman](local-llm/librechat-guide.md):** running and customizing the generated `librechat.yaml`, `compose.yaml`, and private `.env` stack.
+- **[Local LLM overview](local-llm/README.md):** model research, compatibility notes, and evidence.
 
 ## Structure
 
