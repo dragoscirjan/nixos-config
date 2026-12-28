@@ -165,6 +165,41 @@ class LibreChatGeneratorTests(unittest.TestCase):
         self.assertTrue(ok_ready)
         self.assertEqual(msg_ready, "")
 
+    def test_linux_host_network_mode_keeps_api_and_librechat_loopback_only(
+        self,
+    ) -> None:
+        import librechat
+        import yaml_io
+
+        self.assertTrue(librechat.use_host_network("linux"))
+        self.assertFalse(librechat.use_host_network("darwin"))
+
+        state_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lc-linux"
+        files = librechat.prepare_runtime_files(
+            state_dir=state_dir,
+            models=["local-llm"],
+            api_port=8080,
+            librechat_port=3080,
+            selected_model="local-llm",
+            host_network=True,
+        )
+        lc = yaml_io.loads(files.librechat_yaml.read_text(encoding="utf-8"))
+        self.assertEqual(
+            lc["endpoints"]["custom"][0]["baseURL"], "http://127.0.0.1:8080/v1"
+        )
+        compose = yaml_io.loads(files.compose_yaml.read_text(encoding="utf-8"))
+        svc = compose["services"]["librechat"]
+        self.assertEqual(svc["network_mode"], "host")
+        self.assertNotIn("ports", svc)
+        self.assertEqual(svc["environment"]["HOST"], "127.0.0.1")
+        self.assertEqual(svc["environment"]["PORT"], "3080")
+        self.assertEqual(
+            svc["environment"]["MONGO_URI"], "mongodb://127.0.0.1:27018/LibreChat"
+        )
+        self.assertEqual(
+            compose["services"]["mongodb"]["ports"], ["127.0.0.1:27018:27017"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,9 +6,11 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml_io
 
@@ -17,6 +19,12 @@ DEFAULT_LIBRECHAT_IMAGE = "registry.librechat.ai/librechat-ai/librechat:latest"
 DEFAULT_MONGO_IMAGE = "mongo:8"
 CONTAINER_BRIDGE_HOSTS = ("host.docker.internal", "host.containers.internal")
 COMPOSE_PROJECT = "local-llm-librechat"
+DEFAULT_LINUX_MONGO_PORT = 27018
+
+
+def use_host_network(platform: str | None = None) -> bool:
+    """Use loopback-only host networking for LibreChat on native Linux containers."""
+    return (sys.platform if platform is None else platform).startswith("linux")
 
 
 @dataclass(frozen=True)
@@ -79,35 +87,54 @@ def render_compose_yaml(
     env_file_path: Path,
     image: str = DEFAULT_LIBRECHAT_IMAGE,
     mongo_image: str = DEFAULT_MONGO_IMAGE,
+    host_network: bool = False,
+    mongo_host_port: int = DEFAULT_LINUX_MONGO_PORT,
 ) -> str:
     """Render a loopback-only Docker/Podman Compose stack for LibreChat + MongoDB."""
     if not 1 <= librechat_port <= 65535:
         raise ValueError("LibreChat port must be between 1 and 65535.")
+    if not 1 <= mongo_host_port <= 65535:
+        raise ValueError("MongoDB loopback port must be between 1 and 65535.")
+    librechat_service: dict[str, Any] = {
+        "image": image,
+        "depends_on": ["mongodb"],
+        "env_file": [str(env_file_path)],
+        "volumes": [
+            f"{librechat_yaml_path}:/app/librechat.yaml:ro",
+            "librechat-images:/app/client/public/images",
+            "librechat-uploads:/app/uploads",
+            "librechat-logs:/app/api/logs",
+        ],
+        "restart": "unless-stopped",
+    }
+    mongodb_service: dict[str, Any] = {
+        "image": mongo_image,
+        "command": ["mongod", "--noauth"],
+        "volumes": ["librechat-mongodb:/data/db"],
+        "restart": "unless-stopped",
+    }
+    if host_network:
+        # On native Linux, containers on a bridge network cannot reach a host
+        # server bound strictly to 127.0.0.1. Host networking keeps both the
+        # Local LLM API and LibreChat strictly loopback-bound.
+        librechat_service["network_mode"] = "host"
+        librechat_service["environment"] = {
+            "HOST": "127.0.0.1",
+            "PORT": str(librechat_port),
+            "MONGO_URI": f"mongodb://127.0.0.1:{mongo_host_port}/LibreChat",
+        }
+        mongodb_service["ports"] = [f"127.0.0.1:{mongo_host_port}:27017"]
+    else:
+        librechat_service["ports"] = [f"127.0.0.1:{librechat_port}:3080"]
+        librechat_service["extra_hosts"] = [
+            "host.containers.internal:host-gateway",
+            "host.docker.internal:host-gateway",
+        ]
+
     compose = {
         "services": {
-            "librechat": {
-                "image": image,
-                "depends_on": ["mongodb"],
-                "ports": [f"127.0.0.1:{librechat_port}:3080"],
-                "env_file": [str(env_file_path)],
-                "extra_hosts": [
-                    "host.containers.internal:host-gateway",
-                    "host.docker.internal:host-gateway",
-                ],
-                "volumes": [
-                    f"{librechat_yaml_path}:/app/librechat.yaml:ro",
-                    "librechat-images:/app/client/public/images",
-                    "librechat-uploads:/app/uploads",
-                    "librechat-logs:/app/api/logs",
-                ],
-                "restart": "unless-stopped",
-            },
-            "mongodb": {
-                "image": mongo_image,
-                "command": ["mongod", "--noauth"],
-                "volumes": ["librechat-mongodb:/data/db"],
-                "restart": "unless-stopped",
-            },
+            "librechat": librechat_service,
+            "mongodb": mongodb_service,
         },
         "volumes": {
             "librechat-images": {},
@@ -157,6 +184,8 @@ def prepare_runtime_files(
     librechat_port: int,
     selected_model: str | None = None,
     bridge_host: str = "host.containers.internal",
+    host_network: bool = False,
+    mongo_host_port: int = DEFAULT_LINUX_MONGO_PORT,
 ) -> LibreChatFiles:
     """Write librechat.yaml, compose.yaml, and persistent private .env into state_dir."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -169,10 +198,11 @@ def prepare_runtime_files(
     if not env_file.exists():
         _create_private_env(env_file)
 
+    effective_host = "127.0.0.1" if host_network else bridge_host
     librechat_yaml.write_text(
         render_librechat_yaml(
             models,
-            base_url=f"http://{bridge_host}:{api_port}/v1",
+            base_url=f"http://{effective_host}:{api_port}/v1",
             selected_model=selected_model,
         ),
         encoding="utf-8",
@@ -182,6 +212,8 @@ def prepare_runtime_files(
             librechat_port=librechat_port,
             librechat_yaml_path=librechat_yaml,
             env_file_path=env_file,
+            host_network=host_network,
+            mongo_host_port=mongo_host_port,
         ),
         encoding="utf-8",
     )

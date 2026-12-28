@@ -134,6 +134,28 @@ endpoints:
         rendered = yaml_io.dumps(document)
         self.assertEqual(yaml_io.loads(rendered), document)
 
+    def test_parses_top_level_and_sequence_flow_collections(self) -> None:
+        import yaml_io
+
+        self.assertEqual(yaml_io.loads("{a: 1, b: [2, 3]}\n"), {"a": 1, "b": [2, 3]})
+        self.assertEqual(yaml_io.loads("- {a: 1}\n- {b: 2}\n"), [{"a": 1}, {"b": 2}])
+        self.assertEqual(yaml_io.loads("a: 1\n"), {"a": 1})
+        self.assertEqual(yaml_io.loads("- a: 1\n"), [{"a": 1}])
+
+    def test_dumps_round_trips_trailing_newlines_and_leading_indent(self) -> None:
+        import yaml_io
+
+        for sample in (
+            {"notes": "a\n\n"},
+            {"notes": "a\n\n\n"},
+            {"notes": "\n"},
+            {"notes": " a\nb"},
+            {"notes": " a\nb\n", "after": "ok"},
+            ["a\n\n", "\n", " a\nb"],
+        ):
+            rendered = yaml_io.dumps(sample)
+            self.assertEqual(yaml_io.loads(rendered), sample, f"Failed for {sample!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

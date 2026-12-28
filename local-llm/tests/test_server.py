@@ -847,8 +847,15 @@ class ServerTests(unittest.TestCase):
             "draftArtifact": draft["artifact"],
             "draftMaxTokens": 4,
         }
-        self.serve(mlx={"llama-mlx-spec": spec_profile})
+        # Also verify alias "__draft__" does not collide with the draft model path.
+        self.serve(mlx={"llama-mlx-spec": spec_profile, "__draft__": spec_profile})
         with self.chat("llama-mlx-spec") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response)["choices"][0]["message"]["content"],
+                "Llama-70B+draft=Llama-1B-draft:n=4",
+            )
+        with self.chat("__draft__") as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(
                 json.load(response)["choices"][0]["message"]["content"],

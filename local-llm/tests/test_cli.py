@@ -622,6 +622,50 @@ models:
             _, stderr = proc.communicate(timeout=8)
             self.assertEqual(proc.returncode, 0, stderr)
 
+    def test_preload_model_cancels_promptly_when_stopped_is_set(self) -> None:
+        import socket
+        import threading
+
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import backend_process
+        import cli
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sock_path = directory / "ctl"
+        server_sock = self.enterContext(
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        )
+        server_sock.bind(str(sock_path))
+        server_sock.listen(1)
+
+        accepted = threading.Event()
+        release = threading.Event()
+
+        def hold_connection() -> None:
+            conn, _ = server_sock.accept()
+            with conn:
+                accepted.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=hold_connection, daemon=True)
+        thread.start()
+        stopped = threading.Event()
+
+        def trigger_stop() -> None:
+            accepted.wait(2)
+            stopped.set()
+
+        stopper = threading.Thread(target=trigger_stop, daemon=True)
+        stopper.start()
+        try:
+            with self.assertRaises(backend_process.Cancelled):
+                cli._preload_model(str(sock_path), "local-llm", stopped)
+        finally:
+            release.set()
+            thread.join(timeout=2)
+            stopper.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

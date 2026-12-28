@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import catalog
 import librechat
 import server
-from backend_process import MAX_JSON, UnixClient
+from backend_process import MAX_JSON, Cancellation, Cancelled, backend_request
 
 ROOT = Path(__file__).resolve().parent
 SERVER_ENTRY = ROOT / "server.py"
@@ -81,24 +81,46 @@ def _read_ready_line(
     raise RuntimeError(f"Local LLM server exited before publishing its address{detail}")
 
 
-def _preload_model(control_socket: str, model: str) -> int | None:
-    connection = UnixClient(control_socket, timeout=190)
+def _preload_model(
+    control_socket: str, model: str, stopped: threading.Event | None = None
+) -> int | None:
+    cancel = Cancellation()
+    done = threading.Event()
+    watcher: threading.Thread | None = None
+    if stopped is not None:
+        if stopped.is_set():
+            raise Cancelled
+
+        def _watch_stop() -> None:
+            while not done.is_set():
+                if stopped.wait(0.05):
+                    cancel.cancel()
+                    return
+
+        watcher = threading.Thread(target=_watch_stop, daemon=True)
+        watcher.start()
     try:
-        connection.request(
-            "POST",
+        with backend_request(
+            Path(control_socket),
             "/start",
-            json.dumps({"model": model}),
-            {"Content-Type": "application/json"},
-        )
-        with connection.getresponse() as response:
+            cancel,
+            timeout=190,
+            body=json.dumps({"model": model}).encode(),
+        ) as response:
             data = json.loads(response.read(MAX_JSON))
             if response.status != 200:
                 message = data.get("error", {}).get("message", "Model failed to start.")
                 raise RuntimeError(str(message))
             pid = data.get("pid")
             return pid if isinstance(pid, int) else None
+    except OSError:
+        if stopped is not None and stopped.is_set():
+            raise Cancelled from None
+        raise
     finally:
-        connection.close()
+        done.set()
+        if watcher is not None:
+            watcher.join(timeout=1)
 
 
 def _use_color(mode: str, *, stream: Any = None) -> bool:
@@ -392,13 +414,22 @@ def _cmd_librechat_render(args: argparse.Namespace) -> int:
     else:
         selected = args.public_model
         exposed_models = [args.public_model]
+    use_host_net = (
+        args.bridge_host is None and librechat.use_host_network()
+    ) or args.bridge_host == "127.0.0.1"
+    bridge_host = (
+        "127.0.0.1"
+        if use_host_net
+        else (args.bridge_host or "host.containers.internal")
+    )
     files = librechat.prepare_runtime_files(
         state_dir=args.out_dir,
         models=exposed_models,
         api_port=api_port,
         librechat_port=lc_port,
         selected_model=selected,
-        bridge_host=args.bridge_host,
+        bridge_host=bridge_host,
+        host_network=use_host_net,
     )
     print(
         json.dumps(
@@ -640,6 +671,9 @@ def _cmd_start(args: argparse.Namespace) -> int:
 
     lc_files: librechat.LibreChatFiles | None = None
     lc_started = False
+    shutdown_exit = 0
+    shutdown_stderr = ""
+    had_error = False
 
     with tempfile.TemporaryDirectory(prefix="local-llm-run-") as runtime_dir:
         runtime_config = Path(runtime_dir) / "models.json"
@@ -658,7 +692,12 @@ def _cmd_start(args: argparse.Namespace) -> int:
             control_socket = str(ready["controlSocket"])
             backend_pid: int | None = None
             if not args.no_preload:
-                backend_pid = _preload_model(control_socket, active_public_model)
+                backend_pid = _preload_model(
+                    control_socket, active_public_model, stopped
+                )
+
+            if stopped.is_set():
+                return 0
 
             if args.with_librechat and compose_cmd is not None:
                 parsed = urlsplit(api_url)
@@ -668,10 +707,17 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     if args.librechat_port is None
                     else args.librechat_port
                 )
+                use_host_net = (
+                    args.bridge_host is None and librechat.use_host_network()
+                ) or args.bridge_host == "127.0.0.1"
                 bridge_host = (
-                    args.bridge_host
-                    if args.bridge_host is not None
-                    else librechat.default_bridge_host(compose_cmd)
+                    "127.0.0.1"
+                    if use_host_net
+                    else (
+                        args.bridge_host
+                        if args.bridge_host is not None
+                        else librechat.default_bridge_host(compose_cmd)
+                    )
                 )
                 lc_files = librechat.prepare_runtime_files(
                     state_dir=args.state_dir,
@@ -680,9 +726,12 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     librechat_port=lc_port,
                     selected_model=active_public_model,
                     bridge_host=bridge_host,
+                    host_network=use_host_net,
                 )
-                librechat.compose_up(compose_cmd, lc_files)
+                if stopped.is_set():
+                    return 0
                 lc_started = True
+                librechat.compose_up(compose_cmd, lc_files)
 
             print(
                 json.dumps(
@@ -705,16 +754,34 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     raise RuntimeError(
                         f"Local LLM server stopped unexpectedly{': ' + stderr if stderr else ''}"
                     )
+        except Cancelled:
+            return 0
+        except Exception:
+            had_error = True
+            raise
         finally:
             if lc_started and compose_cmd is not None and lc_files is not None:
-                librechat.compose_down(compose_cmd, lc_files)
+                try:
+                    librechat.compose_down(compose_cmd, lc_files)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    print(
+                        f"Warning: LibreChat compose down failed: {exc}",
+                        file=sys.stderr,
+                    )
             if proc.poll() is None:
                 proc.terminate()
             try:
-                proc.communicate(timeout=30)
+                _, stderr_out = proc.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate(timeout=5)
+                _, stderr_out = proc.communicate(timeout=5)
+            if proc.returncode not in (0, None):
+                shutdown_exit = proc.returncode
+                shutdown_stderr = (stderr_out or "").strip()
+    if not had_error and shutdown_exit != 0:
+        if shutdown_stderr:
+            print(shutdown_stderr, file=sys.stderr)
+        return shutdown_exit
     return 0
 
 
@@ -1115,8 +1182,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     render_cmd.add_argument(
         "--bridge-host",
-        default="host.containers.internal",
-        help="Container-to-host hostname (default: host.containers.internal for Podman)",
+        default=None,
+        help="Container-to-host hostname (default: 127.0.0.1 with host networking on Linux; host.containers.internal on macOS)",
     )
     render_cmd.add_argument(
         "--out-dir",

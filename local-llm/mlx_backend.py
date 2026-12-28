@@ -70,9 +70,7 @@ class MLXBackend:
                 draft = profile.draft_artifact.resolve(strict=True)
                 if not (draft / "config.json").is_file():
                     raise StartupError
-                draft_link = "__draft__"
-                (work / draft_link).symlink_to(draft, target_is_directory=True)
-                command.extend(["--draft-model", draft_link])
+                command.extend(["--draft-model", str(draft)])
                 if profile.draft_max_tokens is not None:
                     command.extend(
                         ["--num-draft-tokens", str(profile.draft_max_tokens)]
@@ -89,7 +87,9 @@ class MLXBackend:
                 stderr=subprocess.PIPE,
                 start_new_session=True,
             )
-            self.worker = Worker(name, child, self.socket, stderr=StderrTail(child.stderr))
+            self.worker = Worker(
+                name, child, self.socket, stderr=StderrTail(child.stderr)
+            )
             self.wait_ready(self.worker, cancel)
             return self.worker
         except Cancelled:

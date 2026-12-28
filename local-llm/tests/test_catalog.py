@@ -553,6 +553,41 @@ models:
             [],
         )
 
+    def test_to_server_config_normalizes_relative_paths_to_absolute(self) -> None:
+        import catalog
+        import server
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "llama-server"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        entry = catalog.CatalogEntry(
+            name="rel-model",
+            backend="llama.cpp",
+            description="Relative artifact test",
+            how_it_works="llama.cpp",
+            prepare="download",
+            executable=str(fake_bin),
+            artifact="./models/target.gguf",
+            context_size=2048,
+            speculative=catalog.SpeculativeConfig(
+                spec_type="draft-simple",
+                draft_artifact="./models/draft.gguf",
+                draft_vram_gb=1.0,
+            ),
+        )
+        cat = catalog.Catalog(
+            port=8080, librechat_port=3080, models={"rel-model": entry}
+        )
+        cfg = catalog.to_server_config(cat, env={}, model_names=["rel-model"])
+        profile = cfg["models"]["rel-model"]
+        self.assertTrue(Path(profile["artifact"]).is_absolute())
+        self.assertTrue(Path(profile["draftArtifact"]).is_absolute())
+        cfg_file = directory / "runtime.json"
+        cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+        _, profiles = server.read_config(cfg_file)
+        self.assertIn("rel-model", profiles)
+
 
 if __name__ == "__main__":
     unittest.main()

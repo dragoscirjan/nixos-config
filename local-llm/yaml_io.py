@@ -51,6 +51,7 @@ def _split_key_value(content: str) -> tuple[str, str] | None:
     in_single = False
     in_double = False
     escaped = False
+    flow_depth = 0
     for index, char in enumerate(content):
         if in_double:
             if escaped:
@@ -67,8 +68,14 @@ def _split_key_value(content: str) -> tuple[str, str] | None:
                 in_double = True
             elif char == "'":
                 in_single = True
-            elif char == ":" and (
-                index + 1 == len(content) or content[index + 1].isspace()
+            elif char in "[{":
+                flow_depth += 1
+            elif char in "]}":
+                flow_depth = max(0, flow_depth - 1)
+            elif (
+                flow_depth == 0
+                and char == ":"
+                and (index + 1 == len(content) or content[index + 1].isspace())
             ):
                 key_raw = content[:index].strip()
                 val_raw = content[index + 1 :].strip()
@@ -469,6 +476,19 @@ def _format_scalar(value: Any) -> str:
     raise YamlError(f"Unsupported YAML value type: {type(value).__name__}")
 
 
+def _can_emit_block_scalar(value: str) -> bool:
+    if "\r" in value:
+        return False
+    body = value[:-1] if value.endswith("\n") else value
+    lines = body.split("\n")
+    first_non_empty = next((line for line in lines if line), None)
+    if first_non_empty is None:
+        return False
+    if first_non_empty[0].isspace():
+        return False
+    return all(ch.isprintable() or ch == "\n" for ch in value)
+
+
 def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
     if depth > MAX_DEPTH:
         raise YamlError("YAML serialization depth exceeded.")
@@ -481,8 +501,8 @@ def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
             if not isinstance(raw_key, str):
                 raise YamlError("YAML mapping keys must be strings.")
             key = _format_key(raw_key)
-            if isinstance(item, str) and "\n" in item:
-                indicator = "|" if item.endswith("\n") else "|-"
+            if isinstance(item, str) and "\n" in item and _can_emit_block_scalar(item):
+                indicator = "|+" if item.endswith("\n") else "|-"
                 body = item[:-1] if item.endswith("\n") else item
                 lines.append(f"{prefix}{key}: {indicator}")
                 for line in body.split("\n"):
@@ -513,8 +533,10 @@ def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
             elif isinstance(item, list) and item:
                 lines.append(f"{prefix}-")
                 lines.extend(_dump_lines(item, indent + 2, depth + 1))
-            elif isinstance(item, str) and "\n" in item:
-                indicator = "|" if item.endswith("\n") else "|-"
+            elif (
+                isinstance(item, str) and "\n" in item and _can_emit_block_scalar(item)
+            ):
+                indicator = "|+" if item.endswith("\n") else "|-"
                 body = item[:-1] if item.endswith("\n") else item
                 lines.append(f"{prefix}- {indicator}")
                 for line in body.split("\n"):

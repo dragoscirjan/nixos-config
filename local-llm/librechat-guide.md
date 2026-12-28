@@ -63,7 +63,28 @@ To inspect or manage the Compose stack manually:
 mise run llm:librechat -- render --model ripple-fast --out-dir "$HOME/.local/state/local-llm/librechat"
 ```
 
-Then start the Local LLM server and bring up LibreChat separately with Podman Compose:
+Then start the Local LLM server with a JSON config that includes `"allowedHosts": ["host.containers.internal"]` (required so the server accepts the container's `Host` header on macOS/VM bridges; on native Linux with `127.0.0.1` / host networking, `allowedHosts` is optional):
+
+```json
+{
+  "port": 8080,
+  "allowedHosts": ["host.containers.internal"],
+  "models": {
+    "local-llm": {
+      "backend": "llama.cpp",
+      "executable": "/path/to/llama-server",
+      "artifact": "/path/to/Ripple-65B-Preview-Q4_K_M.gguf",
+      "contextSize": 2048
+    }
+  }
+}
+```
+
+```sh
+python3 -B local-llm/server.py serve /path/to/models.json
+```
+
+And bring up LibreChat separately with Podman Compose:
 
 ```sh
 podman compose --project-name local-llm-librechat -f "$HOME/.local/state/local-llm/librechat/compose.yaml" up -d

@@ -780,6 +780,10 @@ def format_prepare_help(
     return "\n".join(lines) + "\n"
 
 
+def _to_absolute_path(value: str, env: Mapping[str, str] | None) -> str:
+    return os.path.abspath(str(Path(expand_template(value, env)).expanduser()))
+
+
 def to_server_config(
     catalog: Catalog,
     *,
@@ -819,19 +823,15 @@ def to_server_config(
             llama_profile: dict[str, Any] = {
                 "backend": "llama.cpp",
                 "executable": executable,
-                "artifact": str(
-                    Path(expand_template(entry.artifact, env)).expanduser()
-                ),
+                "artifact": _to_absolute_path(entry.artifact, env),
                 "contextSize": entry.context_size,
             }
             if entry.speculative is not None:
                 if entry.speculative.spec_type is not None:
                     llama_profile["specType"] = entry.speculative.spec_type
                 if entry.speculative.draft_artifact is not None:
-                    llama_profile["draftArtifact"] = str(
-                        Path(
-                            expand_template(entry.speculative.draft_artifact, env)
-                        ).expanduser()
+                    llama_profile["draftArtifact"] = _to_absolute_path(
+                        entry.speculative.draft_artifact, env
                     )
                 if entry.speculative.draft_max_tokens is not None:
                     llama_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
@@ -854,9 +854,7 @@ def to_server_config(
             resolved_models[exposed_name] = {
                 "backend": "ollama",
                 "executable": executable,
-                "modelStore": str(
-                    Path(expand_template(entry.model_store, env)).expanduser()
-                ),
+                "modelStore": _to_absolute_path(entry.model_store, env),
                 "model": entry.model,
                 "contextSize": entry.context_size,
             }
@@ -874,9 +872,7 @@ def to_server_config(
                 "contextSize": entry.context_size,
             }
             if entry.token_file is not None:
-                profile["tokenFile"] = str(
-                    Path(expand_template(entry.token_file, env)).expanduser()
-                )
+                profile["tokenFile"] = _to_absolute_path(entry.token_file, env)
             resolved_models[exposed_name] = profile
         elif entry.backend == "mlx-lm":
             if not entry.executable or not entry.artifact:
@@ -891,16 +887,12 @@ def to_server_config(
             mlx_profile: dict[str, Any] = {
                 "backend": "mlx-lm",
                 "executable": executable,
-                "artifact": str(
-                    Path(expand_template(entry.artifact, env)).expanduser()
-                ),
+                "artifact": _to_absolute_path(entry.artifact, env),
             }
             if entry.speculative is not None:
                 if entry.speculative.draft_artifact is not None:
-                    mlx_profile["draftArtifact"] = str(
-                        Path(
-                            expand_template(entry.speculative.draft_artifact, env)
-                        ).expanduser()
+                    mlx_profile["draftArtifact"] = _to_absolute_path(
+                        entry.speculative.draft_artifact, env
                     )
                 if entry.speculative.draft_max_tokens is not None:
                     mlx_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens

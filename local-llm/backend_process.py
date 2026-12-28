@@ -82,7 +82,9 @@ def format_startup_failure(
     label: str, process: subprocess.Popen[bytes], stderr: StderrTail | None
 ) -> str:
     returncode = process.poll()
-    detail = stderr.summary(wait=0.5 if returncode is not None else 0.0) if stderr else ""
+    detail = (
+        stderr.summary(wait=0.5 if returncode is not None else 0.0) if stderr else ""
+    )
     if returncode is not None:
         prefix = f"{label} exited with code {returncode}"
     else:
