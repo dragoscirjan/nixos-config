@@ -18,64 +18,96 @@ maxVramGb: 110
 models:
   ripple-fast:
     backend: llama.cpp
-    size_gb: "38.80 GB"
-    vram_gb: 43.0
+    size_gb: "68.84 GB"
+    vram_gb: 74.0
     executable: "$LOCAL_LLM_LLAMA_SERVER"
-    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
     contextSize: 2048
     opt_in_only: false
-    description: "Ripple-65B-Preview (Q4_K_M) dense coding and reasoning baseline with 2048 context."
-    how_it_works: "Launches an owned loopback llama-server process (single slot, no draft model) verified on Darwin ARM64."
+    description: "Ripple-65B-Preview (Q8_0) near-lossless dense coding and reasoning baseline with 2048 context (~74 GB <= 110 GB VRAM)."
+    how_it_works: "Launches an owned loopback llama-server process (single slot, no draft model) against the 2-shard Q8_0 GGUF."
     prepare: |-
       1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
-      2. Download the conventional Q4_K_M GGUF (38.80 GB, pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
-         mkdir -p "$LLAMA_CACHE"
-         hf download AtomicChat/Ripple-65B-Preview-GGUF Ripple-65B-Preview-Q4_K_M.gguf \
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
            --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
-           --local-dir "$LLAMA_CACHE"
-      3. Confirm the file exists at "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf" before starting.
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
 
   ripple-long:
     backend: llama.cpp
-    size_gb: "38.80 GB"
-    vram_gb: 46.0
+    size_gb: "68.84 GB"
+    vram_gb: 77.0
     executable: "$LOCAL_LLM_LLAMA_SERVER"
-    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
     contextSize: 8192
     opt_in_only: false
-    description: "Ripple-65B-Preview (Q4_K_M) sharing the same weights with an 8192-token context window."
-    how_it_works: "Reuses the same Ripple GGUF file in an owned llama-server process configured with --ctx-size 8192."
+    description: "Ripple-65B-Preview (Q8_0) sharing the same near-lossless weights with an 8192-token context window (~77 GB <= 110 GB VRAM)."
+    how_it_works: "Reuses the same 2-shard Ripple Q8_0 GGUF in an owned llama-server process configured with --ctx-size 8192."
     prepare: |-
       1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
-      2. Download the conventional Q4_K_M GGUF (38.80 GB, shared with ripple-fast):
-         mkdir -p "$LLAMA_CACHE"
-         hf download AtomicChat/Ripple-65B-Preview-GGUF Ripple-65B-Preview-Q4_K_M.gguf \
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, shared with ripple-fast; pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
            --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
-           --local-dir "$LLAMA_CACHE"
-      3. Confirm the file exists at "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf" before starting.
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
 
   ripple-spec-ngram:
     backend: llama.cpp
-    size_gb: "38.80 GB (+0 GB n-gram lookup)"
-    vram_gb: 43.0
+    size_gb: "68.84 GB (+0 GB n-gram lookup)"
+    vram_gb: 75.0
     executable: "$LOCAL_LLM_LLAMA_SERVER"
-    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
     contextSize: 4096
     opt_in_only: false
     speculative:
       specType: ngram-mod
       draftVramGb: 0
       secondaryModel: "Prompt n-gram lookup (zero extra VRAM)"
-    description: "Ripple-65B-Preview with zero-extra-VRAM prompt n-gram speculative decoding for coding and refactoring."
-    how_it_works: "Passes --spec-type ngram-mod to llama-server so repeated code and context spans are drafted without loading a second model (~43 GB <= 110 GB VRAM)."
+    description: "Ripple-65B-Preview (Q8_0) with zero-extra-VRAM prompt n-gram speculative decoding for coding and refactoring (~75 GB <= 110 GB VRAM)."
+    how_it_works: "Passes --spec-type ngram-mod to llama-server so repeated code and context spans are drafted without loading a second model (~75 GB <= 110 GB VRAM)."
     prepare: |-
       1. Ensure `llama-server` (llama.cpp >= b12597 / v1.x with `ricursive` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
-      2. Download the conventional Q4_K_M GGUF (38.80 GB, shared with ripple-fast; no second draft download needed):
-         mkdir -p "$LLAMA_CACHE"
-         hf download AtomicChat/Ripple-65B-Preview-GGUF Ripple-65B-Preview-Q4_K_M.gguf \
+      2. Download the 2-shard Q8_0 GGUF (68.84 GB, shared with ripple-fast; no second draft download needed):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
            --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
-           --local-dir "$LLAMA_CACHE"
-      3. Confirm the file exists at "$LLAMA_CACHE/Ripple-65B-Preview-Q4_K_M.gguf" before starting.
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Confirm both shards exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" before starting.
+
+  ripple-spec-dflash2:
+    backend: llama.cpp
+    size_gb: "73.14 GB (68.84 GB target + 4.30 GB DFlash2 draft)"
+    vram_gb: 75.0
+    executable: "$LOCAL_LLM_LLAMA_SERVER"
+    artifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-Q8_0-00001-of-00002.gguf"
+    contextSize: 8192
+    opt_in_only: false
+    speculative:
+      specType: draft-dflash2
+      draftArtifact: "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0/Ripple-65B-Preview-DFlash2-Q8_0.gguf"
+      draftVramGb: 5.5
+      secondaryModel: "Beinsezii/Ripple-65B-Preview-DFlash2-GGUF (Q8_0)"
+    description: "Ripple-65B-Preview (Q8_0) + official DFlash2 neural drafter via llama.cpp (~80.5 GB <= 110 GB VRAM)."
+    how_it_works: "Runs llama-server (v1.2.0+) with --spec-type draft-dflash2 and the 4.30 GB Ripple DFlash2 Q8_0 drafter for 2x-3x faster decode at lossless Q8_0 quality."
+    prepare: |-
+      1. Ensure `llama-server` (llama.cpp >= v1.2.0 with `ricursive` + `draft-dflash2` support) is on PATH, or set `LOCAL_LLM_LLAMA_SERVER`.
+      2. Download the 2-shard Ripple Q8_0 target GGUF (68.84 GB, shared with ripple-fast; pinned revision df550a7178a87bbfb6ee2bdbd37603c553d536ee):
+         mkdir -p "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+         hf download AtomicChat/Ripple-65B-Preview-GGUF \
+           --revision df550a7178a87bbfb6ee2bdbd37603c553d536ee \
+           --include "Ripple-65B-Preview-Q8_0-*.gguf" \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      3. Download the Ripple DFlash2 Q8_0 drafter GGUF (4.30 GB, Apache 2.0, pinned revision de43be00d552bbb603955c37fe6d378f2c59abe9):
+         hf download Beinsezii/Ripple-65B-Preview-DFlash2-GGUF Ripple-65B-Preview-DFlash2-Q8_0.gguf \
+           --revision de43be00d552bbb603955c37fe6d378f2c59abe9 \
+           --local-dir "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0"
+      4. Confirm both target shards and `Ripple-65B-Preview-DFlash2-Q8_0.gguf` exist under "$LLAMA_CACHE/Ripple-65B-Preview-Q8_0" (~80.5 GB <= 110 GB VRAM).
 
   glm-5.3-flash-gguf:
     backend: llama.cpp

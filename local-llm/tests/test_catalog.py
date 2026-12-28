@@ -24,6 +24,7 @@ class CatalogTests(unittest.TestCase):
         expected_models = {
             "ripple-fast",
             "ripple-long",
+            "ripple-spec-dflash2",
             "glm-5.3-flash-gguf",
             "glm-5.3-flash-studio",
             "mistral-small-4-gguf",
@@ -245,6 +246,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(loaded.max_vram_gb, 110.0)
         expected_spec = {
             "ripple-spec-ngram",
+            "ripple-spec-dflash2",
             "glm-5.3-flash-spec-ngram",
             "mistral-small-4-spec-ngram",
             "llama-3.3-70b-mlx-spec",
@@ -504,7 +506,10 @@ models:
             ripple_steps[0].argv[:3],
             ("/bin/hf", "download", "AtomicChat/Ripple-65B-Preview-GGUF"),
         )
-        self.assertEqual(ripple_steps[0].mkdir, Path("/tmp/test-home/Models/gguf"))
+        self.assertEqual(
+            ripple_steps[0].mkdir,
+            Path("/tmp/test-home/Models/gguf/Ripple-65B-Preview-Q8_0"),
+        )
 
         # Multi-shard + MTP sidecar HF download
         qwen4_steps = catalog.extract_download_steps(
