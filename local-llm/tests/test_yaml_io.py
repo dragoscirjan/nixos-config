@@ -156,6 +156,26 @@ endpoints:
             rendered = yaml_io.dumps(sample)
             self.assertEqual(yaml_io.loads(rendered), sample, f"Failed for {sample!r}")
 
+    def test_parses_folded_scalars_quoted_keys_and_rejects_inline_duplicates(
+        self,
+    ) -> None:
+        import yaml_io
+
+        doc = yaml_io.loads(
+            """
+"quoted:key": 'it''s ok'
+summary: >-
+  first line
+  second line
+
+  new paragraph
+"""
+        )
+        self.assertEqual(doc["quoted:key"], "it's ok")
+        self.assertEqual(doc["summary"], "first line second line\n\nnew paragraph")
+        with self.assertRaises(yaml_io.YamlError):
+            yaml_io.loads("- a: 1\n  a: 2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

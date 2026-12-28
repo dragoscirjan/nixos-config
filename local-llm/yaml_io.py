@@ -16,6 +16,11 @@ _PLAIN_SAFE_RE = re.compile(r"^[A-Za-z0-9_./:@+-][A-Za-z0-9 _./:@+-]*$")
 _RESERVED_SCALARS = frozenset(
     {"true", "false", "null", "~", "yes", "no", "on", "off", "y", "n"}
 )
+_BLOCK_INDICATORS = frozenset({"|", "|-", "|+", ">", ">-"})
+
+
+def _is_sequence_line(content: str) -> bool:
+    return content == "-" or content.startswith("- ")
 
 
 class YamlError(ValueError):
@@ -85,21 +90,25 @@ def _split_key_value(content: str) -> tuple[str, str] | None:
     return None
 
 
+def _parse_quoted(raw: str, *, label: str) -> str:
+    if raw.startswith('"'):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise YamlError(f"Invalid double-quoted {label}: {raw}") from exc
+        if not isinstance(parsed, str):
+            raise YamlError(f"Quoted {label} must decode to a string.")
+        return parsed
+    if len(raw) < 2 or not raw.endswith("'"):
+        raise YamlError(f"Unterminated single-quoted {label}: {raw}")
+    return raw[1:-1].replace("''", "'")
+
+
 def _parse_key(raw: str) -> str:
     if raw.startswith("!"):
         raise YamlError("YAML tags are not permitted.")
-    if raw.startswith('"'):
-        try:
-            key = json.loads(raw)
-        except ValueError as exc:
-            raise YamlError(f"Invalid double-quoted key: {raw}") from exc
-        if not isinstance(key, str):
-            raise YamlError("Mapping keys must be strings.")
-        return key
-    if raw.startswith("'"):
-        if len(raw) < 2 or not raw.endswith("'"):
-            raise YamlError(f"Unterminated single-quoted key: {raw}")
-        return raw[1:-1].replace("''", "'")
+    if raw.startswith(('"', "'")):
+        return _parse_quoted(raw, label="key")
     return raw
 
 
@@ -180,15 +189,8 @@ def _parse_scalar(raw: str, depth: int) -> Any:
                 raise YamlError(f"Duplicate mapping key: {key}")
             result[key] = _parse_scalar(pair[1], depth + 1) if pair[1] else None
         return result
-    if raw.startswith('"'):
-        try:
-            return json.loads(raw)
-        except ValueError as exc:
-            raise YamlError(f"Invalid double-quoted string: {raw}") from exc
-    if raw.startswith("'"):
-        if len(raw) < 2 or not raw.endswith("'"):
-            raise YamlError(f"Unterminated single-quoted string: {raw}")
-        return raw[1:-1].replace("''", "'")
+    if raw.startswith(('"', "'")):
+        return _parse_quoted(raw, label="string")
     lower = raw.lower()
     if lower == "true":
         return True
@@ -292,7 +294,7 @@ class _Parser:
         if indent < min_indent:
             return None
         self.pos = index
-        if content == "-" or content.startswith("- "):
+        if _is_sequence_line(content):
             return self._parse_sequence(indent, depth)
         if _split_key_value(content) is not None:
             return self._parse_mapping(indent, depth)
@@ -312,13 +314,13 @@ class _Parser:
                 break
             if indent > seq_indent:
                 raise YamlError(f"Unexpected indentation on line {index + 1}.")
-            if not (content == "-" or content.startswith("- ")):
+            if not _is_sequence_line(content):
                 break
             self.pos = index + 1
             after_dash = content[1:].lstrip(" ") if len(content) > 1 else ""
             if not after_dash:
                 items.append(self.parse_node(seq_indent + 1, depth + 1))
-            elif after_dash in ("|", "|-", "|+", ">", ">-"):
+            elif after_dash in _BLOCK_INDICATORS:
                 items.append(self._parse_block_scalar(seq_indent, after_dash))
             elif _split_key_value(after_dash) is not None:
                 item_indent = seq_indent + (len(content) - len(after_dash))
@@ -331,41 +333,14 @@ class _Parser:
                 items.append(_parse_scalar(after_dash, depth + 1))
         return items
 
-    def _parse_inline_mapping(
-        self, first_pair_text: str, item_indent: int, seq_indent: int, depth: int
+    def _read_mapping_entries(
+        self,
+        mapping: dict[str, Any],
+        map_indent: int,
+        depth: int,
+        *,
+        stop_on_non_mapping: bool,
     ) -> dict[str, Any]:
-        if depth > MAX_DEPTH:
-            raise YamlError("YAML nesting depth exceeded.")
-        mapping: dict[str, Any] = {}
-        pair = _split_key_value(first_pair_text)
-        if pair is None:
-            raise YamlError("Invalid mapping inside sequence item.")
-        key_raw, val_raw = pair
-        key = _parse_key(key_raw)
-        mapping[key] = self._parse_value(val_raw, seq_indent, depth + 1)
-        while True:
-            info = self._peek_significant()
-            if info is None:
-                break
-            index, indent, content = info
-            if indent < item_indent:
-                break
-            if indent > item_indent:
-                raise YamlError(f"Unexpected indentation on line {index + 1}.")
-            next_pair = _split_key_value(content)
-            if next_pair is None:
-                break
-            self.pos = index + 1
-            next_key = _parse_key(next_pair[0])
-            if next_key in mapping:
-                raise YamlError(f"Duplicate mapping key: {next_key}")
-            mapping[next_key] = self._parse_value(next_pair[1], indent, depth + 1)
-        return mapping
-
-    def _parse_mapping(self, map_indent: int, depth: int) -> dict[str, Any]:
-        if depth > MAX_DEPTH:
-            raise YamlError("YAML nesting depth exceeded.")
-        mapping: dict[str, Any] = {}
         while True:
             info = self._peek_significant()
             if info is None:
@@ -377,6 +352,8 @@ class _Parser:
                 raise YamlError(f"Unexpected indentation on line {index + 1}.")
             pair = _split_key_value(content)
             if pair is None:
+                if stop_on_non_mapping:
+                    break
                 raise YamlError(f"Expected mapping entry on line {index + 1}.")
             self.pos = index + 1
             key = _parse_key(pair[0])
@@ -385,10 +362,32 @@ class _Parser:
             mapping[key] = self._parse_value(pair[1], map_indent, depth + 1)
         return mapping
 
+    def _parse_inline_mapping(
+        self, first_pair_text: str, item_indent: int, seq_indent: int, depth: int
+    ) -> dict[str, Any]:
+        if depth > MAX_DEPTH:
+            raise YamlError("YAML nesting depth exceeded.")
+        pair = _split_key_value(first_pair_text)
+        if pair is None:
+            raise YamlError("Invalid mapping inside sequence item.")
+        mapping: dict[str, Any] = {
+            _parse_key(pair[0]): self._parse_value(pair[1], seq_indent, depth + 1)
+        }
+        return self._read_mapping_entries(
+            mapping, item_indent, depth, stop_on_non_mapping=True
+        )
+
+    def _parse_mapping(self, map_indent: int, depth: int) -> dict[str, Any]:
+        if depth > MAX_DEPTH:
+            raise YamlError("YAML nesting depth exceeded.")
+        return self._read_mapping_entries(
+            {}, map_indent, depth, stop_on_non_mapping=False
+        )
+
     def _parse_value(self, val_raw: str, parent_indent: int, depth: int) -> Any:
         if depth > MAX_DEPTH:
             raise YamlError("YAML nesting depth exceeded.")
-        if val_raw in ("|", "|-", "|+", ">", ">-"):
+        if val_raw in _BLOCK_INDICATORS:
             return self._parse_block_scalar(parent_indent, val_raw)
         if val_raw:
             return _parse_scalar(val_raw, depth)
@@ -398,9 +397,7 @@ class _Parser:
         _, next_indent, next_content = info
         if next_indent < parent_indent:
             return None
-        if next_indent == parent_indent and not (
-            next_content == "-" or next_content.startswith("- ")
-        ):
+        if next_indent == parent_indent and not _is_sequence_line(next_content):
             return None
         return self.parse_node(next_indent, depth)
 
@@ -489,6 +486,14 @@ def _can_emit_block_scalar(value: str) -> bool:
     return all(ch.isprintable() or ch == "\n" for ch in value)
 
 
+def _block_scalar_lines(prefix: str, header: str, value: str) -> list[str]:
+    indicator = "|+" if value.endswith("\n") else "|-"
+    body = value[:-1] if value.endswith("\n") else value
+    lines = [f"{prefix}{header} {indicator}"]
+    lines.extend(f"{prefix}  {line}" if line else "" for line in body.split("\n"))
+    return lines
+
+
 def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
     if depth > MAX_DEPTH:
         raise YamlError("YAML serialization depth exceeded.")
@@ -502,15 +507,8 @@ def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
                 raise YamlError("YAML mapping keys must be strings.")
             key = _format_key(raw_key)
             if isinstance(item, str) and "\n" in item and _can_emit_block_scalar(item):
-                indicator = "|+" if item.endswith("\n") else "|-"
-                body = item[:-1] if item.endswith("\n") else item
-                lines.append(f"{prefix}{key}: {indicator}")
-                for line in body.split("\n"):
-                    lines.append(f"{prefix}  {line}" if line else "")
-            elif isinstance(item, dict) and item:
-                lines.append(f"{prefix}{key}:")
-                lines.extend(_dump_lines(item, indent + 2, depth + 1))
-            elif isinstance(item, list) and item:
+                lines.extend(_block_scalar_lines(prefix, f"{key}:", item))
+            elif isinstance(item, (dict, list)) and item:
                 lines.append(f"{prefix}{key}:")
                 lines.extend(_dump_lines(item, indent + 2, depth + 1))
             elif isinstance(item, dict):
@@ -536,11 +534,7 @@ def _dump_lines(value: Any, indent: int, depth: int) -> list[str]:
             elif (
                 isinstance(item, str) and "\n" in item and _can_emit_block_scalar(item)
             ):
-                indicator = "|+" if item.endswith("\n") else "|-"
-                body = item[:-1] if item.endswith("\n") else item
-                lines.append(f"{prefix}- {indicator}")
-                for line in body.split("\n"):
-                    lines.append(f"{prefix}  {line}" if line else "")
+                lines.extend(_block_scalar_lines(prefix, "-", item))
             elif isinstance(item, dict):
                 lines.append(f"{prefix}- {{}}")
             elif isinstance(item, list):

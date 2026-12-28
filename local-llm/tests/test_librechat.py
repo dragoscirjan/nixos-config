@@ -200,6 +200,41 @@ class LibreChatGeneratorTests(unittest.TestCase):
             compose["services"]["mongodb"]["ports"], ["127.0.0.1:27018:27017"]
         )
 
+    def test_resolve_network_handles_linux_darwin_docker_and_custom_bridge_host(
+        self,
+    ) -> None:
+        import librechat
+
+        linux_default = librechat.resolve_network(platform="linux")
+        self.assertTrue(linux_default.host_network)
+        self.assertEqual(linux_default.bridge_host, "127.0.0.1")
+        self.assertEqual(linux_default.allowed_hosts, librechat.CONTAINER_BRIDGE_HOSTS)
+
+        darwin_podman = librechat.resolve_network(
+            compose_cmd=["/usr/bin/podman", "compose"], platform="darwin"
+        )
+        self.assertFalse(darwin_podman.host_network)
+        self.assertEqual(darwin_podman.bridge_host, "host.containers.internal")
+        self.assertEqual(darwin_podman.allowed_hosts, librechat.CONTAINER_BRIDGE_HOSTS)
+
+        darwin_docker = librechat.resolve_network(
+            compose_cmd=["/usr/bin/docker", "compose"], platform="darwin"
+        )
+        self.assertFalse(darwin_docker.host_network)
+        self.assertEqual(darwin_docker.bridge_host, "host.docker.internal")
+
+        explicit_loopback = librechat.resolve_network("127.0.0.1", platform="darwin")
+        self.assertTrue(explicit_loopback.host_network)
+        self.assertEqual(explicit_loopback.bridge_host, "127.0.0.1")
+
+        custom = librechat.resolve_network("custom.internal", platform="darwin")
+        self.assertFalse(custom.host_network)
+        self.assertEqual(custom.bridge_host, "custom.internal")
+        self.assertIn("custom.internal", custom.allowed_hosts)
+        self.assertTrue(
+            set(librechat.CONTAINER_BRIDGE_HOSTS).issubset(custom.allowed_hosts)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from backend_process import Cancellation
-from llama_backend import DRAFT_REQUIRED_SPEC_TYPES, SPEC_TYPES
+from llama_backend import validate_speculative as validate_llama_speculative
 from lm_studio_backend import (
     LMStudioError,
     LMStudioProfile,
@@ -188,6 +188,12 @@ def _optional_number(
     return float(value)
 
 
+def _require_port(value: Any, label: str) -> int:
+    if type(value) is not int or not 0 <= value <= 65535:
+        raise ValueError(f"Catalog '{label}' must be an integer between 0 and 65535.")
+    return value
+
+
 def _parse_speculative(
     raw: Any, backend: str, model_name: str
 ) -> SpeculativeConfig | None:
@@ -208,21 +214,14 @@ def _parse_speculative(
     secondary_model = _optional_text(raw, "secondaryModel", model_name)
 
     if backend == "llama.cpp":
-        if spec_type is None and draft_artifact is not None:
-            spec_type = "draft-simple"
-        if spec_type is None or spec_type not in SPEC_TYPES:
+        spec_type, draft_artifact, draft_max_tokens = validate_llama_speculative(
+            spec_type, draft_artifact, draft_max_tokens
+        )
+        if spec_type is None:
             raise ValueError(
-                f"llama.cpp model '{model_name}' has invalid speculative.specType '{spec_type}'."
+                f"llama.cpp model '{model_name}' speculative config requires specType or draftArtifact."
             )
-        if spec_type in DRAFT_REQUIRED_SPEC_TYPES and draft_artifact is None:
-            raise ValueError(
-                f"llama.cpp model '{model_name}' specType '{spec_type}' requires draftArtifact."
-            )
-        if spec_type.startswith("ngram-") and draft_artifact is not None:
-            raise ValueError(
-                f"llama.cpp model '{model_name}' specType '{spec_type}' does not accept draftArtifact."
-            )
-    elif backend == "mlx-lm":
+    else:
         if draft_artifact is None:
             raise ValueError(
                 f"MLX-LM model '{model_name}' speculative config requires draftArtifact."
@@ -243,25 +242,94 @@ def _parse_speculative(
     )
 
 
+def _validate_backend_fields(entry: CatalogEntry) -> None:
+    if entry.backend == "llama.cpp":
+        if not entry.executable or not entry.artifact or entry.context_size is None:
+            raise ValueError(
+                f"llama.cpp model '{entry.name}' requires executable, artifact, and contextSize."
+            )
+    elif entry.backend == "ollama":
+        if not OLLAMA_ALIASES.fullmatch(entry.name):
+            raise ValueError(
+                f"Ollama model alias '{entry.name}' must match lowercase [a-z0-9][a-z0-9_-]*."
+            )
+        if (
+            not entry.executable
+            or not entry.model_store
+            or not entry.model
+            or not OLLAMA_MODEL_IDS.fullmatch(entry.model)
+            or entry.context_size is None
+        ):
+            raise ValueError(
+                f"Ollama model '{entry.name}' requires executable, modelStore, model (<name>:<tag>), and contextSize."
+            )
+    elif entry.backend == "lm-studio":
+        if entry.server_port is None or not entry.model or entry.context_size is None:
+            raise ValueError(
+                f"LM Studio model '{entry.name}' requires serverPort, model, and contextSize."
+            )
+    elif entry.backend == "mlx-lm":
+        if not entry.executable or not entry.artifact:
+            raise ValueError(
+                f"MLX-LM model '{entry.name}' requires executable and artifact."
+            )
+
+
+def _parse_entry(name: Any, item: Any, max_vram_gb: float) -> CatalogEntry:
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in {".", ".."}:
+        raise ValueError(f"Invalid model alias: {name!r}")
+    if not isinstance(item, dict):
+        raise ValueError(f"Model '{name}' must be a mapping.")
+    backend = _require_text(item, "backend", name)
+    if backend not in VALID_BACKENDS:
+        raise ValueError(f"Model '{name}' has unsupported backend '{backend}'.")
+    opt_in_only = item.get("opt_in_only", False)
+    if type(opt_in_only) is not bool:
+        raise ValueError(f"Model '{name}' field 'opt_in_only' must be a boolean.")
+
+    entry = CatalogEntry(
+        name=name,
+        backend=backend,
+        description=_require_text(item, "description", name),
+        how_it_works=_require_text(item, "how_it_works", name),
+        prepare=_require_text(item, "prepare", name),
+        size_gb=_optional_text(item, "size_gb", name),
+        vram_gb=_optional_number(item, "vram_gb", name, minimum=0.0),
+        opt_in_only=opt_in_only,
+        executable=_optional_text(item, "executable", name),
+        artifact=_optional_text(item, "artifact", name),
+        model_store=_optional_text(item, "modelStore", name),
+        model=_optional_text(item, "model", name),
+        context_size=_optional_int(
+            item, "contextSize", name, minimum=1, maximum=2147483647
+        ),
+        server_port=_optional_int(item, "serverPort", name, minimum=1, maximum=65535),
+        token_file=_optional_text(item, "tokenFile", name),
+        speculative=_parse_speculative(item.get("speculative"), backend, name),
+    )
+    _validate_backend_fields(entry)
+    if entry.total_vram_gb > max_vram_gb:
+        raise ValueError(
+            f"Model '{name}' estimated VRAM ({entry.total_vram_gb} GB) exceeds "
+            f"maxVramGb budget ({max_vram_gb} GB)."
+        )
+    return entry
+
+
 def load_catalog(path: Path) -> Catalog:
     """Load and validate a YAML or JSON Local LLM model catalog."""
     raw_text = path.read_text(encoding="utf-8")
-    if path.suffix.lower() == ".json":
-        raw_data = json.loads(raw_text)
-    else:
-        raw_data = yaml_io.loads(raw_text)
+    raw_data = (
+        json.loads(raw_text)
+        if path.suffix.lower() == ".json"
+        else yaml_io.loads(raw_text)
+    )
     if not isinstance(raw_data, dict):
         raise ValueError("Model catalog must be a mapping with 'models'.")
 
-    port = raw_data.get("port", 8080)
-    librechat_port = raw_data.get("librechatPort", 3080)
+    port = _require_port(raw_data.get("port", 8080), "port")
+    librechat_port = _require_port(raw_data.get("librechatPort", 3080), "librechatPort")
     max_vram_raw = raw_data.get("maxVramGb", 110.0)
-    if type(port) is not int or not 0 <= port <= 65535:
-        raise ValueError("Catalog 'port' must be an integer between 0 and 65535.")
-    if type(librechat_port) is not int or not 0 <= librechat_port <= 65535:
-        raise ValueError(
-            "Catalog 'librechatPort' must be an integer between 0 and 65535."
-        )
     if (
         type(max_vram_raw) not in (int, float)
         or not math.isfinite(float(max_vram_raw))
@@ -274,94 +342,9 @@ def load_catalog(path: Path) -> Catalog:
     if not isinstance(raw_models, dict) or not raw_models:
         raise ValueError("Catalog must define at least one entry under 'models'.")
 
-    models: dict[str, CatalogEntry] = {}
-    for name, item in raw_models.items():
-        if (
-            not isinstance(name, str)
-            or not NAME_RE.fullmatch(name)
-            or name in {".", ".."}
-        ):
-            raise ValueError(f"Invalid model alias: {name!r}")
-        if not isinstance(item, dict):
-            raise ValueError(f"Model '{name}' must be a mapping.")
-        backend = _require_text(item, "backend", name)
-        if backend not in VALID_BACKENDS:
-            raise ValueError(f"Model '{name}' has unsupported backend '{backend}'.")
-        description = _require_text(item, "description", name)
-        how_it_works = _require_text(item, "how_it_works", name)
-        prepare = _require_text(item, "prepare", name)
-        size_gb = _optional_text(item, "size_gb", name)
-        vram_gb = _optional_number(item, "vram_gb", name, minimum=0.0)
-        opt_in_only = item.get("opt_in_only", False)
-        if type(opt_in_only) is not bool:
-            raise ValueError(f"Model '{name}' field 'opt_in_only' must be a boolean.")
-
-        executable = _optional_text(item, "executable", name)
-        artifact = _optional_text(item, "artifact", name)
-        model_store = _optional_text(item, "modelStore", name)
-        model_id = _optional_text(item, "model", name)
-        context_size = _optional_int(
-            item, "contextSize", name, minimum=1, maximum=2147483647
-        )
-        server_port = _optional_int(item, "serverPort", name, minimum=1, maximum=65535)
-        token_file = _optional_text(item, "tokenFile", name)
-        speculative = _parse_speculative(item.get("speculative"), backend, name)
-
-        if backend == "llama.cpp":
-            if not executable or not artifact or context_size is None:
-                raise ValueError(
-                    f"llama.cpp model '{name}' requires executable, artifact, and contextSize."
-                )
-        elif backend == "ollama":
-            if not OLLAMA_ALIASES.fullmatch(name):
-                raise ValueError(
-                    f"Ollama model alias '{name}' must match lowercase [a-z0-9][a-z0-9_-]*."
-                )
-            if (
-                not executable
-                or not model_store
-                or not model_id
-                or not OLLAMA_MODEL_IDS.fullmatch(model_id)
-                or context_size is None
-            ):
-                raise ValueError(
-                    f"Ollama model '{name}' requires executable, modelStore, model (<name>:<tag>), and contextSize."
-                )
-        elif backend == "lm-studio":
-            if server_port is None or not model_id or context_size is None:
-                raise ValueError(
-                    f"LM Studio model '{name}' requires serverPort, model, and contextSize."
-                )
-        elif backend == "mlx-lm":
-            if not executable or not artifact:
-                raise ValueError(
-                    f"MLX-LM model '{name}' requires executable and artifact."
-                )
-
-        entry = CatalogEntry(
-            name=name,
-            backend=backend,
-            description=description,
-            how_it_works=how_it_works,
-            prepare=prepare,
-            size_gb=size_gb,
-            vram_gb=vram_gb,
-            opt_in_only=opt_in_only,
-            executable=executable,
-            artifact=artifact,
-            model_store=model_store,
-            model=model_id,
-            context_size=context_size,
-            server_port=server_port,
-            token_file=token_file,
-            speculative=speculative,
-        )
-        if entry.total_vram_gb > max_vram_gb:
-            raise ValueError(
-                f"Model '{name}' estimated VRAM ({entry.total_vram_gb} GB) exceeds "
-                f"maxVramGb budget ({max_vram_gb} GB)."
-            )
-        models[name] = entry
+    models = {
+        name: _parse_entry(name, item, max_vram_gb) for name, item in raw_models.items()
+    }
     return Catalog(
         port=port,
         librechat_port=librechat_port,
@@ -525,6 +508,131 @@ def _check_mlx_checkpoint(path: Path, *, label: str) -> tuple[bool, list[str]]:
     return True, []
 
 
+def _check_executable(
+    spec: str,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+    *,
+    label: str = "Backend executable",
+) -> tuple[str | None, list[str]]:
+    resolved = resolve_executable(spec, env=env, path_lookup=path_lookup)
+    if resolved is None:
+        return None, [f"{label} not found: {expand_template(spec, env)}"]
+    return resolved, []
+
+
+def _check_llama_ready(
+    entry: CatalogEntry,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+) -> tuple[str | None, Path | None, bool, list[str]]:
+    if entry.executable is None or entry.artifact is None:
+        raise ValueError(f"llama.cpp model '{entry.name}' is incomplete.")
+    resolved_exec, missing = _check_executable(entry.executable, env, path_lookup)
+    resolved_path = Path(expand_template(entry.artifact, env))
+    has_weights, shard_missing = _check_gguf_shards(resolved_path)
+    missing.extend(shard_missing)
+    if entry.speculative and entry.speculative.draft_artifact:
+        draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
+        _, draft_missing = _check_gguf_shards(
+            draft_path, label="Speculative draft GGUF"
+        )
+        missing.extend(draft_missing)
+    return resolved_exec, resolved_path, has_weights, missing
+
+
+def _check_ollama_ready(
+    entry: CatalogEntry,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+) -> tuple[str | None, Path | None, bool, list[str]]:
+    if (
+        entry.executable is None
+        or entry.model_store is None
+        or entry.model is None
+        or entry.context_size is None
+    ):
+        raise ValueError(f"Ollama model '{entry.name}' is incomplete.")
+    resolved_exec, missing = _check_executable(entry.executable, env, path_lookup)
+    resolved_path = Path(expand_template(entry.model_store, env))
+    has_weights = False
+    try:
+        ollama_local_files(
+            OllamaProfile(
+                executable=resolved_exec or entry.executable,
+                store=resolved_path,
+                model=entry.model,
+                context_size=entry.context_size,
+            )
+        )
+        has_weights = True
+    except ModelUnavailable:
+        missing.append(
+            f"Local Ollama model '{entry.model}' not found in store: {resolved_path}"
+        )
+    return resolved_exec, resolved_path, has_weights, missing
+
+
+def _check_mlx_ready(
+    entry: CatalogEntry,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+) -> tuple[str | None, Path | None, bool, list[str]]:
+    if entry.executable is None or entry.artifact is None:
+        raise ValueError(f"MLX-LM model '{entry.name}' is incomplete.")
+    resolved_exec, missing = _check_executable(
+        entry.executable, env, path_lookup, label="MLX-LM Python executable"
+    )
+    resolved_path = Path(expand_template(entry.artifact, env))
+    has_weights, mlx_missing = _check_mlx_checkpoint(
+        resolved_path, label="Local MLX checkpoint directory"
+    )
+    missing.extend(mlx_missing)
+    if entry.speculative and entry.speculative.draft_artifact:
+        draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
+        _, draft_mlx_missing = _check_mlx_checkpoint(
+            draft_path, label="Local MLX speculative draft directory"
+        )
+        missing.extend(draft_mlx_missing)
+    return resolved_exec, resolved_path, has_weights, missing
+
+
+def _check_lm_studio_ready(
+    entry: CatalogEntry,
+    env: Mapping[str, str] | None,
+    *,
+    probe_lm_studio: bool,
+) -> tuple[str | None, Path | None, bool, list[str]]:
+    if entry.server_port is None or entry.model is None or entry.context_size is None:
+        raise ValueError(f"LM Studio model '{entry.name}' is incomplete.")
+    missing: list[str] = []
+    has_weights = False
+    if entry.token_file is not None:
+        token_path = Path(expand_template(entry.token_file, env))
+        if not token_path.is_file():
+            missing.append(f"LM Studio token file not found: {token_path}")
+    if probe_lm_studio:
+        profile = LMStudioProfile(
+            port=entry.server_port,
+            model=entry.model,
+            context_size=entry.context_size,
+            token=_read_optional_token(entry.token_file, env),
+        )
+        try:
+            models, _ = lm_studio_inventory(profile, Cancellation())
+            if entry.model not in models:
+                missing.append(
+                    f"LM Studio model '{entry.model}' is not installed on 127.0.0.1:{entry.server_port}"
+                )
+            else:
+                has_weights = True
+        except LMStudioError:
+            missing.append(
+                f"LM Studio native v1 API is not reachable on 127.0.0.1:{entry.server_port}"
+            )
+    return None, None, has_weights, missing
+
+
 def check_model_ready(
     entry: CatalogEntry,
     *,
@@ -535,119 +643,26 @@ def check_model_ready(
     upstream_lookup: Callable[[str], str | None] | None = None,
 ) -> PreflightResult:
     """Check whether the backend executable and local model files/service are ready."""
-    missing: list[str] = []
-    resolved_exec: str | None = None
-    resolved_path: Path | None = None
-    has_weights = False
-
     if entry.backend == "llama.cpp":
-        if entry.executable is None or entry.artifact is None:
-            raise ValueError(f"llama.cpp model '{entry.name}' is incomplete.")
-        resolved_exec = resolve_executable(
-            entry.executable, env=env, path_lookup=path_lookup
+        resolved_exec, resolved_path, has_weights, missing = _check_llama_ready(
+            entry, env, path_lookup
         )
-        if resolved_exec is None:
-            missing.append(
-                f"Backend executable not found: {expand_template(entry.executable, env)}"
-            )
-        resolved_path = Path(expand_template(entry.artifact, env))
-        has_weights, shard_missing = _check_gguf_shards(resolved_path)
-        missing.extend(shard_missing)
-        if entry.speculative and entry.speculative.draft_artifact:
-            draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
-            _, draft_missing = _check_gguf_shards(
-                draft_path, label="Speculative draft GGUF"
-            )
-            missing.extend(draft_missing)
-
     elif entry.backend == "ollama":
-        if (
-            entry.executable is None
-            or entry.model_store is None
-            or entry.model is None
-            or entry.context_size is None
-        ):
-            raise ValueError(f"Ollama model '{entry.name}' is incomplete.")
-        resolved_exec = resolve_executable(
-            entry.executable, env=env, path_lookup=path_lookup
+        resolved_exec, resolved_path, has_weights, missing = _check_ollama_ready(
+            entry, env, path_lookup
         )
-        if resolved_exec is None:
-            missing.append(
-                f"Backend executable not found: {expand_template(entry.executable, env)}"
-            )
-        resolved_path = Path(expand_template(entry.model_store, env))
-        try:
-            ollama_local_files(
-                OllamaProfile(
-                    executable=resolved_exec or entry.executable,
-                    store=resolved_path,
-                    model=entry.model,
-                    context_size=entry.context_size,
-                )
-            )
-            has_weights = True
-        except ModelUnavailable:
-            missing.append(
-                f"Local Ollama model '{entry.model}' not found in store: {resolved_path}"
-            )
-
     elif entry.backend == "mlx-lm":
-        if entry.executable is None or entry.artifact is None:
-            raise ValueError(f"MLX-LM model '{entry.name}' is incomplete.")
-        resolved_exec = resolve_executable(
-            entry.executable, env=env, path_lookup=path_lookup
+        resolved_exec, resolved_path, has_weights, missing = _check_mlx_ready(
+            entry, env, path_lookup
         )
-        if resolved_exec is None:
-            missing.append(
-                f"MLX-LM Python executable not found: {expand_template(entry.executable, env)}"
-            )
-        resolved_path = Path(expand_template(entry.artifact, env))
-        has_weights, mlx_missing = _check_mlx_checkpoint(
-            resolved_path, label="Local MLX checkpoint directory"
-        )
-        missing.extend(mlx_missing)
-        if entry.speculative and entry.speculative.draft_artifact:
-            draft_path = Path(expand_template(entry.speculative.draft_artifact, env))
-            _, draft_mlx_missing = _check_mlx_checkpoint(
-                draft_path, label="Local MLX speculative draft directory"
-            )
-            missing.extend(draft_mlx_missing)
-
     elif entry.backend == "lm-studio":
-        if (
-            entry.server_port is None
-            or entry.model is None
-            or entry.context_size is None
-        ):
-            raise ValueError(f"LM Studio model '{entry.name}' is incomplete.")
-        if entry.token_file is not None:
-            token_path = Path(expand_template(entry.token_file, env))
-            if not token_path.is_file():
-                missing.append(f"LM Studio token file not found: {token_path}")
-        if probe_lm_studio:
-            profile = LMStudioProfile(
-                port=entry.server_port,
-                model=entry.model,
-                context_size=entry.context_size,
-                token=_read_optional_token(entry.token_file, env),
-            )
-            try:
-                models, _ = lm_studio_inventory(profile, Cancellation())
-                if entry.model not in models:
-                    missing.append(
-                        f"LM Studio model '{entry.model}' is not installed on 127.0.0.1:{entry.server_port}"
-                    )
-                else:
-                    has_weights = True
-            except LMStudioError:
-                missing.append(
-                    f"LM Studio native v1 API is not reachable on 127.0.0.1:{entry.server_port}"
-                )
+        resolved_exec, resolved_path, has_weights, missing = _check_lm_studio_ready(
+            entry, env, probe_lm_studio=probe_lm_studio
+        )
+    else:
+        raise ValueError(f"Unsupported backend '{entry.backend}'.")
 
-    probed = True
-    if entry.backend == "lm-studio" and not probe_lm_studio:
-        probed = False
-
+    probed = not (entry.backend == "lm-studio" and not probe_lm_studio)
     local_rev = (
         read_local_hf_revision(resolved_path)
         if resolved_path is not None and has_weights
@@ -658,11 +673,9 @@ def check_model_ready(
     update_reason: str | None = None
 
     if not probed:
-        state = "attached"
-        ready = False
+        state, ready = "attached", False
     elif missing:
-        state = "partial" if has_weights else "missing"
-        ready = False
+        state, ready = ("partial" if has_weights else "missing"), False
     else:
         ready = True
         if local_rev and pinned_rev and local_rev != pinned_rev:
@@ -695,6 +708,19 @@ def check_model_ready(
     )
 
 
+def _resolve_hf_cli(
+    path_lookup: Callable[[str], str | None],
+) -> tuple[str, tuple[str, ...]] | None:
+    """Return ('hf', (hf_bin,)) or ('uvx', (uvx_bin, ...)) if available, else None."""
+    hf_bin = path_lookup("hf")
+    if hf_bin is not None:
+        return "hf", (hf_bin,)
+    uvx_bin = path_lookup("uvx")
+    if uvx_bin is not None:
+        return "uvx", (uvx_bin, "--from", "huggingface_hub", "hf")
+    return None
+
+
 def render_prepare_text(
     entry: CatalogEntry,
     *,
@@ -703,16 +729,17 @@ def render_prepare_text(
 ) -> str:
     """Expand path templates and rewrite `hf download` to `uvx` when `hf` is not on PATH."""
     rendered = expand_template(entry.prepare.strip(), env)
-    if "hf download " in rendered and path_lookup("hf") is None:
-        if path_lookup("uvx") is not None:
-            rendered = rendered.replace(
-                "hf download ", "uvx --from huggingface_hub hf download "
-            )
-        else:
+    if "hf download " in rendered:
+        resolved = _resolve_hf_cli(path_lookup)
+        if resolved is None:
             rendered += (
                 "\n\nNote: `hf` is not on PATH yet. Apply your Nix config "
                 "(`./rebuild-darwin.sh` / `./rebuild-nixos.sh`) or install "
                 "`huggingface_hub` / `uv`."
+            )
+        elif resolved[0] == "uvx":
+            rendered = rendered.replace(
+                "hf download ", "uvx --from huggingface_hub hf download "
             )
     return rendered
 
@@ -778,19 +805,14 @@ def extract_download_steps(
         if len(tokens) < 3 or tokens[0] != "hf" or tokens[1] != "download":
             continue
         if hf_prefix is None:
-            hf_bin = path_lookup("hf")
-            if hf_bin is not None:
-                hf_prefix = (hf_bin,)
-            else:
-                uvx_bin = path_lookup("uvx")
-                if uvx_bin is not None:
-                    hf_prefix = (uvx_bin, "--from", "huggingface_hub", "hf")
-                else:
-                    raise ValueError(
-                        "Neither `hf` nor `uvx` was found on PATH. "
-                        "Apply your Nix config (`./rebuild-darwin.sh` / `./rebuild-nixos.sh`) "
-                        "or install `huggingface_hub` / `uv`."
-                    )
+            resolved = _resolve_hf_cli(path_lookup)
+            if resolved is None:
+                raise ValueError(
+                    "Neither `hf` nor `uvx` was found on PATH. "
+                    "Apply your Nix config (`./rebuild-darwin.sh` / `./rebuild-nixos.sh`) "
+                    "or install `huggingface_hub` / `uv`."
+                )
+            hf_prefix = resolved[1]
         local_dir: Path | None = None
         for idx, token in enumerate(tokens):
             if token == "--local-dir" and idx + 1 < len(tokens):
@@ -834,6 +856,95 @@ def _to_absolute_path(value: str, env: Mapping[str, str] | None) -> str:
     return os.path.abspath(str(Path(expand_template(value, env)).expanduser()))
 
 
+def _require_executable(
+    spec: str,
+    model_name: str,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+) -> str:
+    executable = resolve_executable(spec, env=env, path_lookup=path_lookup)
+    if executable is None:
+        raise ValueError(
+            f"Cannot resolve executable '{spec}' for model '{model_name}'."
+        )
+    return executable
+
+
+def _build_server_profile(
+    entry: CatalogEntry,
+    name: str,
+    env: Mapping[str, str] | None,
+    path_lookup: Callable[[str], str | None],
+) -> dict[str, Any]:
+    if entry.backend == "llama.cpp":
+        if not entry.executable or not entry.artifact or entry.context_size is None:
+            raise ValueError(f"llama.cpp model '{name}' is incomplete.")
+        profile: dict[str, Any] = {
+            "backend": "llama.cpp",
+            "executable": _require_executable(entry.executable, name, env, path_lookup),
+            "artifact": _to_absolute_path(entry.artifact, env),
+            "contextSize": entry.context_size,
+        }
+        if entry.speculative is not None:
+            if entry.speculative.spec_type is not None:
+                profile["specType"] = entry.speculative.spec_type
+            if entry.speculative.draft_artifact is not None:
+                profile["draftArtifact"] = _to_absolute_path(
+                    entry.speculative.draft_artifact, env
+                )
+            if entry.speculative.draft_max_tokens is not None:
+                profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
+        return profile
+
+    if entry.backend == "ollama":
+        if (
+            not entry.executable
+            or not entry.model_store
+            or not entry.model
+            or entry.context_size is None
+        ):
+            raise ValueError(f"Ollama model '{name}' is incomplete.")
+        return {
+            "backend": "ollama",
+            "executable": _require_executable(entry.executable, name, env, path_lookup),
+            "modelStore": _to_absolute_path(entry.model_store, env),
+            "model": entry.model,
+            "contextSize": entry.context_size,
+        }
+
+    if entry.backend == "lm-studio":
+        if entry.server_port is None or not entry.model or entry.context_size is None:
+            raise ValueError(f"LM Studio model '{name}' is incomplete.")
+        profile = {
+            "backend": "lm-studio",
+            "serverPort": entry.server_port,
+            "model": entry.model,
+            "contextSize": entry.context_size,
+        }
+        if entry.token_file is not None:
+            profile["tokenFile"] = _to_absolute_path(entry.token_file, env)
+        return profile
+
+    if entry.backend == "mlx-lm":
+        if not entry.executable or not entry.artifact:
+            raise ValueError(f"MLX-LM model '{name}' is incomplete.")
+        profile = {
+            "backend": "mlx-lm",
+            "executable": _require_executable(entry.executable, name, env, path_lookup),
+            "artifact": _to_absolute_path(entry.artifact, env),
+        }
+        if entry.speculative is not None:
+            if entry.speculative.draft_artifact is not None:
+                profile["draftArtifact"] = _to_absolute_path(
+                    entry.speculative.draft_artifact, env
+                )
+            if entry.speculative.draft_max_tokens is not None:
+                profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
+        return profile
+
+    raise ValueError(f"Unsupported backend '{entry.backend}'.")
+
+
 def to_server_config(
     catalog: Catalog,
     *,
@@ -850,6 +961,7 @@ def to_server_config(
             raise ValueError("public_alias can only be used with a single model.")
         if not NAME_RE.fullmatch(public_alias) or public_alias in {".", ".."}:
             raise ValueError(f"Invalid public model alias: {public_alias!r}")
+
     resolved_models: dict[str, dict[str, Any]] = {}
     for name in names:
         if name not in catalog.models:
@@ -860,93 +972,9 @@ def to_server_config(
             raise ValueError(
                 f"Public alias '{exposed_name}' for Ollama must match lowercase [a-z0-9][a-z0-9_-]*."
             )
-        if entry.backend == "llama.cpp":
-            if not entry.executable or not entry.artifact or entry.context_size is None:
-                raise ValueError(f"llama.cpp model '{name}' is incomplete.")
-            executable = resolve_executable(
-                entry.executable, env=env, path_lookup=path_lookup
-            )
-            if executable is None:
-                raise ValueError(
-                    f"Cannot resolve executable '{entry.executable}' for model '{name}'."
-                )
-            llama_profile: dict[str, Any] = {
-                "backend": "llama.cpp",
-                "executable": executable,
-                "artifact": _to_absolute_path(entry.artifact, env),
-                "contextSize": entry.context_size,
-            }
-            if entry.speculative is not None:
-                if entry.speculative.spec_type is not None:
-                    llama_profile["specType"] = entry.speculative.spec_type
-                if entry.speculative.draft_artifact is not None:
-                    llama_profile["draftArtifact"] = _to_absolute_path(
-                        entry.speculative.draft_artifact, env
-                    )
-                if entry.speculative.draft_max_tokens is not None:
-                    llama_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
-            resolved_models[exposed_name] = llama_profile
-        elif entry.backend == "ollama":
-            if (
-                not entry.executable
-                or not entry.model_store
-                or not entry.model
-                or entry.context_size is None
-            ):
-                raise ValueError(f"Ollama model '{name}' is incomplete.")
-            executable = resolve_executable(
-                entry.executable, env=env, path_lookup=path_lookup
-            )
-            if executable is None:
-                raise ValueError(
-                    f"Cannot resolve executable '{entry.executable}' for model '{name}'."
-                )
-            resolved_models[exposed_name] = {
-                "backend": "ollama",
-                "executable": executable,
-                "modelStore": _to_absolute_path(entry.model_store, env),
-                "model": entry.model,
-                "contextSize": entry.context_size,
-            }
-        elif entry.backend == "lm-studio":
-            if (
-                entry.server_port is None
-                or not entry.model
-                or entry.context_size is None
-            ):
-                raise ValueError(f"LM Studio model '{name}' is incomplete.")
-            profile: dict[str, Any] = {
-                "backend": "lm-studio",
-                "serverPort": entry.server_port,
-                "model": entry.model,
-                "contextSize": entry.context_size,
-            }
-            if entry.token_file is not None:
-                profile["tokenFile"] = _to_absolute_path(entry.token_file, env)
-            resolved_models[exposed_name] = profile
-        elif entry.backend == "mlx-lm":
-            if not entry.executable or not entry.artifact:
-                raise ValueError(f"MLX-LM model '{name}' is incomplete.")
-            executable = resolve_executable(
-                entry.executable, env=env, path_lookup=path_lookup
-            )
-            if executable is None:
-                raise ValueError(
-                    f"Cannot resolve executable '{entry.executable}' for model '{name}'."
-                )
-            mlx_profile: dict[str, Any] = {
-                "backend": "mlx-lm",
-                "executable": executable,
-                "artifact": _to_absolute_path(entry.artifact, env),
-            }
-            if entry.speculative is not None:
-                if entry.speculative.draft_artifact is not None:
-                    mlx_profile["draftArtifact"] = _to_absolute_path(
-                        entry.speculative.draft_artifact, env
-                    )
-                if entry.speculative.draft_max_tokens is not None:
-                    mlx_profile["draftMaxTokens"] = entry.speculative.draft_max_tokens
-            resolved_models[exposed_name] = mlx_profile
+        resolved_models[exposed_name] = _build_server_profile(
+            entry, name, env, path_lookup
+        )
 
     return {
         "port": catalog.port if port_override is None else port_override,

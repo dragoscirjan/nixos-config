@@ -755,6 +755,55 @@ models:
             _, stderr = proc.communicate(timeout=8)
             self.assertEqual(proc.returncode, 0, stderr)
 
+    def test_download_picker_confirmation_cancel_and_unknown_model_exit_codes(
+        self,
+    ) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = self.write_fixture_catalog(directory, create_artifact=False)
+        bin_dir = directory / "bin"
+        bin_dir.mkdir()
+        fake_hf = bin_dir / "hf"
+        fake_hf.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        fake_hf.chmod(0o755)
+        env = os.environ | {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+
+        # Unknown model returns exit code 2 across info, download, start, and librechat render.
+        for argv in (
+            ("info", "no-such-model", "--config", str(cfg)),
+            ("download", "no-such-model", "--config", str(cfg)),
+            ("start", "no-such-model", "--config", str(cfg)),
+            (
+                "librechat",
+                "render",
+                "--config",
+                str(cfg),
+                "--all-models",
+                "--model",
+                "no-such-model",
+                "--out-dir",
+                str(directory / "lc"),
+            ),
+        ):
+            res = self.run_cli(*argv)
+            self.assertEqual(
+                res.returncode, 2, f"Expected exit 2 for {argv}: {res.stderr}"
+            )
+            self.assertIn("Unknown model", res.stderr)
+
+        # Interactive download picker selects #1 then cancels on "n".
+        proc = subprocess.run(
+            [sys.executable, "-B", str(CLI), "download", "--config", str(cfg)],
+            input="1\nn\n",
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Available models to download:", proc.stderr)
+        self.assertIn("Download cancelled.", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

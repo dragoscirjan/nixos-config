@@ -861,3 +861,99 @@ class ServerTests(unittest.TestCase):
                 json.load(response)["choices"][0]["message"]["content"],
                 "Llama-70B+draft=Llama-1B-draft:n=4",
             )
+
+    def test_read_server_settings_and_validate_chat_enforce_contracts(self):
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import llama_backend
+        import server
+
+        self.assertEqual(
+            llama_backend.validate_speculative(None, "/tmp/draft.gguf", 4),
+            ("draft-simple", "/tmp/draft.gguf", 4),
+        )
+        with self.assertRaises(ValueError):
+            llama_backend.validate_speculative("draft-dflash2", None, None)
+        with self.assertRaises(ValueError):
+            llama_backend.validate_speculative("ngram-mod", "/tmp/draft.gguf", None)
+        with self.assertRaises(ValueError):
+            llama_backend.validate_speculative("ngram-mod", None, 99)
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for label, payload in (
+            (
+                "ngram-with-draft",
+                {
+                    "port": 8080,
+                    "models": {
+                        "m": {
+                            "backend": "llama.cpp",
+                            "executable": "/bin/echo",
+                            "artifact": "/tmp/a.gguf",
+                            "contextSize": 2048,
+                            "specType": "ngram-mod",
+                            "draftArtifact": "/tmp/d.gguf",
+                        }
+                    },
+                },
+            ),
+            (
+                "dflash2-no-draft",
+                {
+                    "port": 8080,
+                    "models": {
+                        "m": {
+                            "backend": "llama.cpp",
+                            "executable": "/bin/echo",
+                            "artifact": "/tmp/a.gguf",
+                            "contextSize": 2048,
+                            "specType": "draft-dflash2",
+                        }
+                    },
+                },
+            ),
+            (
+                "mlx-draft-tokens-no-draft",
+                {
+                    "port": 8080,
+                    "models": {
+                        "m": {
+                            "backend": "mlx-lm",
+                            "executable": "/bin/echo",
+                            "artifact": "/tmp/mlx",
+                            "draftMaxTokens": 4,
+                        }
+                    },
+                },
+            ),
+            (
+                "lm-studio-same-port",
+                {
+                    "port": 1234,
+                    "models": {
+                        "m": {
+                            "backend": "lm-studio",
+                            "serverPort": 1234,
+                            "model": "qwen",
+                            "contextSize": 2048,
+                        }
+                    },
+                },
+            ),
+        ):
+            cfg = directory / f"{label}.json"
+            cfg.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ValueError, msg=label):
+                server.read_server_settings(cfg)
+
+        base = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+        with self.assertRaises(server.ApiError):
+            server.validate_chat(
+                {**base, "max_tokens": 10, "max_completion_tokens": 20}
+            )
+        with self.assertRaises(server.ApiError):
+            server.validate_chat(
+                {**base, "stream": False, "stream_options": {"include_usage": True}}
+            )
+        with self.assertRaises(server.ApiError):
+            server.validate_chat({**base, "n": 2})

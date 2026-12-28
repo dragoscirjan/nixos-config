@@ -673,6 +673,79 @@ models:
         (directory / "draft-00002-of-00002.gguf").write_bytes(b"DRAFT2")
         self.assertTrue(catalog.check_model_ready(entry, env={}).ready)
 
+    def test_hf_missing_tool_and_multi_backend_server_config_contracts(self) -> None:
+        import catalog
+
+        entry = catalog.load_catalog(catalog.DEFAULT_CATALOG).models["ripple-fast"]
+        missing_text = catalog.render_prepare_text(
+            entry, env={"HOME": "/tmp/test-home"}, path_lookup=lambda _: None
+        )
+        self.assertIn("`hf` is not on PATH", missing_text)
+        with self.assertRaisesRegex(ValueError, "Neither `hf` nor `uvx`"):
+            catalog.extract_download_steps(
+                entry, env={"HOME": "/tmp/test-home"}, path_lookup=lambda _: None
+            )
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake_bin = directory / "tool"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_bin.chmod(0o700)
+        cat = catalog.Catalog(
+            port=8080,
+            librechat_port=3080,
+            models={
+                "mlx-spec": catalog.CatalogEntry(
+                    name="mlx-spec",
+                    backend="mlx-lm",
+                    description="MLX spec",
+                    how_it_works="mlx",
+                    prepare="download",
+                    executable=str(fake_bin),
+                    artifact="./mlx-target",
+                    speculative=catalog.SpeculativeConfig(
+                        spec_type="draft-model",
+                        draft_artifact="./mlx-draft",
+                        draft_max_tokens=4,
+                    ),
+                ),
+                "gemma": catalog.CatalogEntry(
+                    name="gemma",
+                    backend="ollama",
+                    description="Ollama",
+                    how_it_works="ollama",
+                    prepare="pull",
+                    executable=str(fake_bin),
+                    model_store="./ollama",
+                    model="gemma3:1b",
+                    context_size=2048,
+                ),
+                "studio": catalog.CatalogEntry(
+                    name="studio",
+                    backend="lm-studio",
+                    description="Studio",
+                    how_it_works="studio",
+                    prepare="gui",
+                    server_port=1234,
+                    model="org/model",
+                    context_size=4096,
+                    token_file="./token.txt",
+                ),
+            },
+        )
+        cfg = catalog.to_server_config(cat, env={})
+        self.assertTrue(Path(cfg["models"]["mlx-spec"]["draftArtifact"]).is_absolute())
+        self.assertEqual(cfg["models"]["mlx-spec"]["draftMaxTokens"], 4)
+        self.assertEqual(cfg["models"]["gemma"]["model"], "gemma3:1b")
+        self.assertTrue(Path(cfg["models"]["studio"]["tokenFile"]).is_absolute())
+        with self.assertRaises(ValueError):
+            catalog.to_server_config(
+                cat, env={}, model_names=["gemma"], public_alias="BadUpper"
+            )
+        with self.assertRaises(ValueError):
+            catalog.to_server_config(
+                cat, env={}, model_names=["gemma", "studio"], public_alias="local-llm"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

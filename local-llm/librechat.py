@@ -28,6 +28,39 @@ def use_host_network(platform: str | None = None) -> bool:
 
 
 @dataclass(frozen=True)
+class LibreChatNetwork:
+    host_network: bool
+    bridge_host: str
+    allowed_hosts: tuple[str, ...]
+
+
+def resolve_network(
+    bridge_host: str | None = None,
+    *,
+    compose_cmd: Sequence[str] | None = None,
+    platform: str | None = None,
+) -> LibreChatNetwork:
+    """Resolve LibreChat host-networking mode, bridge host, and allowed API Host headers."""
+    host_net = (
+        bridge_host is None and use_host_network(platform)
+    ) or bridge_host == "127.0.0.1"
+    effective_host = (
+        "127.0.0.1" if host_net else (bridge_host or default_bridge_host(compose_cmd))
+    )
+    allowed = list(CONTAINER_BRIDGE_HOSTS)
+    if (
+        effective_host not in ("127.0.0.1", "localhost")
+        and effective_host not in allowed
+    ):
+        allowed.append(effective_host)
+    return LibreChatNetwork(
+        host_network=host_net,
+        bridge_host=effective_host,
+        allowed_hosts=tuple(allowed),
+    )
+
+
+@dataclass(frozen=True)
 class LibreChatFiles:
     state_dir: Path
     librechat_yaml: Path
@@ -250,24 +283,24 @@ def default_bridge_host(compose_cmd: Sequence[str] | None) -> str:
     return "host.containers.internal"
 
 
+_COMPOSE_CANDIDATES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("podman", ("compose",), ("compose", "version")),
+    ("podman-compose", (), ("--version",)),
+    ("docker", ("compose",), ("compose", "version")),
+    ("docker-compose", (), ("version",)),
+)
+
+
 def detect_compose_command(
     *,
     which: Callable[[str], str | None] = shutil.which,
     probe: Callable[[list[str]], bool] = _probe_command,
 ) -> list[str] | None:
     """Detect an installed Compose CLI, preferring Podman over Docker."""
-    podman = which("podman")
-    if podman and probe([podman, "compose", "version"]):
-        return [podman, "compose"]
-    podman_compose = which("podman-compose")
-    if podman_compose and probe([podman_compose, "--version"]):
-        return [podman_compose]
-    docker = which("docker")
-    if docker and probe([docker, "compose", "version"]):
-        return [docker, "compose"]
-    docker_compose = which("docker-compose")
-    if docker_compose and probe([docker_compose, "version"]):
-        return [docker_compose]
+    for binary, subcommand, probe_args in _COMPOSE_CANDIDATES:
+        resolved = which(binary)
+        if resolved and probe([resolved, *probe_args]):
+            return [resolved, *subcommand]
     return None
 
 
